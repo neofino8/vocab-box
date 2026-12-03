@@ -8,9 +8,10 @@ function buildQueue(){
   practiceMode = false;
 }
 
-// Practice runs through words without moving them between boxes or changing
-// when they are due; reviews still count toward the stats. With a box, only
-// that box's words come up. It always runs as a Review session.
+// Practice runs through words whether or not they are due. It can send a word
+// down (Again returns it to box 1, due now) but never up: Good changes nothing.
+// Reviews still count toward the stats. With a box, only that box's words come
+// up. It always runs as a Review session.
 function startPractice(box){
   if(mode !== 'review') setMode('review');
   queue = deckCards().filter(c => !box || c.box === box).sort(()=>Math.random()-0.5);
@@ -614,21 +615,21 @@ function rate(good){
   const cardEl = stage.querySelector('.card');
   if(cardEl) cardEl.classList.add('leaving');
 
-  if(!practiceMode){
-    if(good){
-      card.box = Math.min(card.box + 1, 5);
-      card.due = Date.now() + INTERVAL_DAYS[card.box] * DAY;
-    } else {
-      card.box = 1;
-      card.due = Date.now();
-      const pos = Math.min(queue.length, 2);
-      queue.splice(pos, 0, card);
-    }
+  // Again sends the word back to box 1, due now, in practice too: a miss is
+  // real evidence it was forgotten. Good only moves it up in scheduled review,
+  // since a right answer while cramming says little about what has stuck.
+  if(!good){
+    card.box = 1;
+    card.due = Date.now();
     touch(card);
     saveCards();
-  } else if(!good){
     const pos = Math.min(queue.length, 2);
     queue.splice(pos, 0, card);
+  } else if(!practiceMode){
+    card.box = Math.min(card.box + 1, 5);
+    card.due = Date.now() + INTERVAL_DAYS[card.box] * DAY;
+    touch(card);
+    saveCards();
   }
 
   logReview(card.deck);

@@ -52,9 +52,10 @@
 <main>
   <h1>Vocab Box practice tests</h1>
   <p>Each test runs the real app in a hidden frame and taps its buttons: it ends a practice session one
-    way or another, then checks that the next scheduled review still moves a word up a box on Good,
-    and that practice itself never moved one. The frame gets its own in-memory storage, so nothing in
-    this browser's saved words or sync is touched.</p>
+    way or another, then checks that the next scheduled review still moves a word up a box on Good.
+    Along the way it checks the practice rule: Good in practice leaves a word's box and due date alone,
+    and Again sends it to Box 1, due now, just as in scheduled review. The frame gets its own in-memory
+    storage, so nothing in this browser's saved words or sync is touched.</p>
   <p>Open this page over http(s), for example with <code>python3 -m http.server</code> in the repo root.</p>
   <button id="run">Run tests</button>
   <div id="summary">Not run yet.</div>
@@ -125,7 +126,8 @@ function driver(frame){
   };
   const answer = async good => { reveal(); click(good ? 'btnGood' : 'btnAgain'); await settle(); };
   const snapshot = () => v('JSON.stringify(cards.map(c => [c.word, c.box, c.due, c.changedAt || 0]))');
-  return {w, d, v, el, click, settle, tab, drawer, reveal, answer, snapshot};
+  const card = word => JSON.parse(v(`JSON.stringify(deckCards().find(c => c.word === ${JSON.stringify(word)}))`));
+  return {w, d, v, el, click, settle, tab, drawer, reveal, answer, snapshot, card};
 }
 
 // Sample deck, 20 words: boxes 1-4 hold 8/5/4/3, box 5 none. All are due.
@@ -140,21 +142,52 @@ async function setupDeck(){
   return a;
 }
 
-// Runs a whole box's practice to the end, checking nothing moves.
+// Answers the practice card on screen and checks the practice rule: Good
+// leaves the word exactly as it was, Again sends it to box 1, due now, and
+// brings it back later in the session. Returns the word.
+async function practiceAnswer(a, good){
+  expect(a.v('practiceMode'), 'not in practice');
+  const word = a.v('current.word'), before = a.card(word);
+  const t0 = Date.now();
+  await a.answer(good);
+  const after = a.card(word);
+  if(good){
+    expect(after.box === before.box, 'Good in practice moved "' + word + '" from box ' + before.box + ' to ' + after.box);
+    expect(after.due === before.due, 'Good in practice changed when "' + word + '" is due');
+    expect((after.changedAt || 0) === (before.changedAt || 0), 'Good in practice changed the edit time of "' + word + '"');
+  } else {
+    expect(after.box === 1, 'Again in practice left "' + word + '" in box ' + after.box + ' (want 1)');
+    expect(after.due >= t0 && after.due <= Date.now(), 'Again in practice did not make "' + word + '" due now');
+    expect(after.changedAt >= t0, 'Again in practice did not stamp an edit time on "' + word + '"');
+    expect(a.v(`[current, ...queue].some(c => c && c.word === ${JSON.stringify(word)})`), '"' + word + '" did not come back after Again');
+  }
+  return word;
+}
+
+// Runs a whole box's practice to the end. Only a word given Again may change.
 async function practiseBox(a, box, {again = false} = {}){
   a.drawer(box);
   expect(a.el('boxPracticeBtn').style.display !== 'none', 'no Practice button for box ' + box);
-  const before = a.snapshot();
+  const before = JSON.parse(a.snapshot());
   a.click('boxPracticeBtn');
   await a.settle();
   expect(a.v('practiceMode') && a.v('mode') === 'review', 'practice did not start in Review');
+  const missed = new Set();
   for(let n = 0; a.v('!!current'); n++){
     expect(n < 40, 'practice never ended');
-    expect(a.v('current.box') === box, 'a word from box ' + a.v('current.box') + ' came up in box ' + box + ' practice');
+    const box_ = a.v('current.box'), word = a.v('current.word');
+    expect(box_ === box || missed.has(word), 'a word from box ' + box_ + ' came up in box ' + box + ' practice');
     expect(/practice|тренировка|mashq/i.test(a.tab()), 'a practice card shows "' + a.tab() + '"');
-    await a.answer(!(again && n === 0));
+    const good = !(again && n === 0);
+    await practiceAnswer(a, good);
+    if(!good) missed.add(word);
   }
-  expect(a.snapshot() === before, 'practice changed a box, due date or edit time');
+  JSON.parse(a.snapshot()).forEach((row, i) => {
+    if(missed.has(row[0])) return;
+    expect(JSON.stringify(row) === JSON.stringify(before[i]), 'practice changed "' + row[0] + '" though it was never missed');
+  });
+  expect(missed.size === (again ? 1 : 0), 'expected ' + (again ? 1 : 0) + ' missed word, got ' + missed.size);
+  return [...missed];
 }
 
 // The check every test ends on: the next scheduled card is not a practice
@@ -185,6 +218,38 @@ const TESTS = [
     await practiseBox(a, 3, {again: true});
     a.click('reviewDueBtn'); await a.settle();
     return goodPromotes(a);
+  }],
+  ['Box practice: Good leaves box and due unchanged', async a => {
+    a.drawer(4); a.click('boxPracticeBtn'); await a.settle();
+    const word = await practiceAnswer(a, true);
+    return '"' + word + '" stayed in box ' + a.card(word).box;
+  }],
+  ['Box practice: Again demotes to box 1, due now', async a => {
+    a.drawer(4); a.click('boxPracticeBtn'); await a.settle();
+    const word = await practiceAnswer(a, false);
+    expect(a.v('practiceMode'), 'practice ended after Again');
+    return '"' + word + '" box 4 → 1';
+  }],
+  ['Practice anyway: Good leaves box and due unchanged', async a => {
+    a.v("deckCards().forEach(c => c.due = Date.now() + 5 * DAY); saveCards(); setMode('review')");
+    a.click('practiceBtn'); await a.settle();
+    const before = a.snapshot();
+    while(a.v('!!current')) await practiceAnswer(a, true);
+    expect(a.snapshot() === before, 'Practice anyway changed a box, due date or edit time');
+    expect(a.v('dueCards().length') === 0, 'a word fell due after Good in practice');
+  }],
+  ['Practice anyway: Again demotes to box 1 → Review due words → Good promotes it', async a => {
+    a.v("deckCards().forEach(c => c.due = Date.now() + 5 * DAY); saveCards(); setMode('review')");
+    a.click('practiceBtn'); await a.settle();
+    // Miss the first word that isn't already in box 1, then get the rest right.
+    while(a.v('current.box') === 1) await practiceAnswer(a, true);
+    const from = a.v('current.box');
+    const word = await practiceAnswer(a, false);
+    while(a.v('!!current')) await practiceAnswer(a, true);
+    expect(a.v('dueCards().length') === 1, 'want only the missed word due, got ' + a.v('dueCards().length'));
+    a.click('reviewDueBtn'); await a.settle();
+    expect(a.v('current.word') === word, 'scheduled review did not bring up the missed word');
+    return '"' + word + '" box ' + from + ' → 1, then ' + await goodPromotes(a);
   }],
   ['Box practice started from Learn ends → Review due words → Good promotes', async a => {
     a.d.querySelector('.tab-btn[data-mode="learn"]').click();

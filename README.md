@@ -28,7 +28,7 @@ Answer **Good** and the word moves up a box, so you see it less often. Answer **
 - Pronunciation audio in each deck's own language, using a voice installed on your device; if a deck's language has none, the deck's settings say how to add one
 - Reverse direction — practice word → translation, or translation → word
 - Typing mode — type the answer instead of flipping, with spelling check
-- Practice mode — keep reviewing when nothing is due, without affecting your boxes
+- Practice mode — keep reviewing when nothing is due; a miss sends the word back to Box 1, but a correct answer never moves it up
 
 **Decks**
 - Separate decks for each thing you're learning — say IELTS, Chinese, Arabic and German — each with its own boxes, due words and stats

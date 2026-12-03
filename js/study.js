@@ -608,6 +608,8 @@ function showRateButtons(){
 
 function rate(good){
   const card = current;
+  // A quick second tap lands while the rated card is still leaving.
+  if(!card) return;
   const stage = document.getElementById('stage');
   const cardEl = stage.querySelector('.card');
   if(cardEl) cardEl.classList.add('leaving');

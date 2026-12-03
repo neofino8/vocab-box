@@ -361,6 +361,8 @@ function renderWordList(){
   } else {
     title.innerHTML = t('yourWords', {n: shownCount});
   }
+  // The whole box, whatever the search shows.
+  document.getElementById('boxPracticeBtn').style.display = boxFilter && pool.length ? '' : 'none';
   wrap.innerHTML = '';
   if(shown.length === 0){
     wrap.innerHTML = '<div class="word-list-empty">' + (pool.length === 0 ? (boxFilter ? t('noWordsInBox') : t('noWordsYet')) : t('noFilterMatch')) + '</div>';

@@ -41,6 +41,17 @@ document.getElementById('toggleAdd').addEventListener('click', ()=>{
 
 document.getElementById('wordFilter').addEventListener('input', renderWordList);
 
+// Practice the open box. The word list closes, so its answers aren't on show.
+document.getElementById('boxPracticeBtn').addEventListener('click', ()=>{
+  const box = boxFilter;
+  if(!box) return;
+  boxFilter = null;
+  document.getElementById('addPanel').classList.remove('open');
+  renderWordList();
+  startPractice(box);
+  document.getElementById('stage').scrollIntoView({behavior:'smooth', block:'center'});
+});
+
 document.getElementById('deleteAllBtn').addEventListener('click', deleteAllWords);
 
 document.getElementById('themeBtn').addEventListener('click', ()=>{

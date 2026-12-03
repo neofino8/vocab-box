@@ -8,8 +8,12 @@ function buildQueue(){
   practiceMode = false;
 }
 
-function startPractice(){
-  queue = deckCards().sort(()=>Math.random()-0.5);
+// Practice runs through words without moving them between boxes or changing
+// when they are due; reviews still count toward the stats. With a box, only
+// that box's words come up. It always runs as a Review session.
+function startPractice(box){
+  if(mode !== 'review') setMode('review');
+  queue = deckCards().filter(c => !box || c.box === box).sort(()=>Math.random()-0.5);
   practiceMode = true;
   current = null;
   renderCard(true);
@@ -483,20 +487,27 @@ function renderCard(animateIn){
 
   if(!current){
     if(queue.length === 0){
+      const wasPractice = practiceMode;
       practiceMode = false;
       const empty = document.createElement('div');
       empty.className = 'empty';
       const total = deckCards().length;
+      const due = dueCards().length;
       if(total === 0){
         empty.innerHTML = '<div class="big">' + t('emptyTitle') + '</div>' + (isEnglishDeck()
           ? t('emptyBody') + '<br><button class="btn-sample" id="sampleBtn">' + t('sampleBtn') + '</button>'
           : t('emptyBodyOwn'));
+      } else if(wasPractice && due){
+        // A box practice can end with other words still due.
+        empty.innerHTML = '<div class="big">' + t('practiceDone') + '</div>' + t('dueToday', {n: due}) + '<br><button class="btn-practice" id="reviewDueBtn">' + t('reviewDue') + '</button>';
       } else {
         empty.innerHTML = '<div class="big">' + t('allDoneTitle') + '</div>' + t('allDoneBody') + '<br><button class="btn-practice" id="practiceBtn">' + t('practiceAnyway') + '</button>';
       }
       stage.appendChild(empty);
       const pb = document.getElementById('practiceBtn');
-      if(pb) pb.addEventListener('click', startPractice);
+      if(pb) pb.addEventListener('click', ()=>startPractice());
+      const rd = document.getElementById('reviewDueBtn');
+      if(rd) rd.addEventListener('click', ()=>setMode('review'));
       const smp = document.getElementById('sampleBtn');
       if(smp) smp.addEventListener('click', loadSampleDeck);
       return;

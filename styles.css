@@ -409,6 +409,7 @@ button{
   font-size:13px;
 }
 .btn-practice:hover{ background:rgba(255,255,255,0.05); }
+.btn-practice-box{ display:block; width:100%; margin:10px 0 0; }
 .toggle-add{
   width:100%; padding:12px; margin-top:6px;
   background:transparent; border:1px solid var(--line); color:var(--paper);

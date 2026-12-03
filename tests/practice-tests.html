@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vocab Box practice tests</title>
+<style>
+  :root{
+    --bg:#F6F7F9; --panel:#FFFFFF; --ink:#1F262D; --soft:#56616B; --line:#D9DEE3;
+    --pass:#2D6A4F; --pass-bg:#E3F1E8; --fail:#9A2D2D; --fail-bg:#F6E1E1;
+    --accent:#2C6188;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#182027; --panel:#202A32; --ink:#EFEAD9; --soft:#A3AEB8; --line:#33414D;
+      --pass:#8FD3AE; --pass-bg:#1E3A2D; --fail:#F2A7A7; --fail-bg:#4A2626;
+      --accent:#7FB4DA;
+    }
+  }
+  *{ box-sizing:border-box; }
+  body{
+    margin:0; padding:24px 16px 48px; background:var(--bg); color:var(--ink);
+    font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main{ max-width:760px; margin:0 auto; }
+  h1{ font-size:22px; margin:0 0 4px; }
+  p{ margin:0 0 10px; color:var(--soft); }
+  code{ font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px; }
+  button{
+    padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:var(--bg);
+    font:inherit; font-weight:600; cursor:pointer; margin:8px 0 16px;
+  }
+  button:disabled{ opacity:.5; cursor:default; }
+  #summary{ font-size:16px; font-weight:600; margin:0 0 8px; color:var(--ink); }
+  #summary.pass{ color:var(--pass); }
+  #summary.fail{ color:var(--fail); }
+  ul{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+  li{
+    background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px;
+    display:grid; grid-template-columns:auto 1fr; gap:2px 10px; align-items:baseline;
+  }
+  .badge{ font-size:11px; font-weight:700; letter-spacing:.5px; padding:2px 7px; border-radius:4px; }
+  .badge.pass{ background:var(--pass-bg); color:var(--pass); }
+  .badge.fail{ background:var(--fail-bg); color:var(--fail); }
+  .name{ font-weight:600; }
+  .detail{ grid-column:2; color:var(--soft); font-size:12.5px; white-space:pre-wrap; word-break:break-word; }
+  /* The app runs here out of sight, at phone width. */
+  iframe{ position:absolute; left:-10000px; top:0; width:375px; height:812px; border:0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Vocab Box practice tests</h1>
+  <p>Each test runs the real app in a hidden frame and taps its buttons: it ends a practice session one
+    way or another, then checks that the next scheduled review still moves a word up a box on Good,
+    and that practice itself never moved one. The frame gets its own in-memory storage, so nothing in
+    this browser's saved words or sync is touched.</p>
+  <p>Open this page over http(s), for example with <code>python3 -m http.server</code> in the repo root.</p>
+  <button id="run">Run tests</button>
+  <div id="summary">Not run yet.</div>
+  <ul id="tests"></ul>
+</main>
+
+<script>
+'use strict';
+
+/* ---------- Running the app in a frame ---------- */
+
+// The app's markup and scripts, read the way index.html loads them.
+let app = null;
+async function loadApp(){
+  const get = async path => {
+    const res = await fetch(path, {cache: 'no-store'});
+    if(!res.ok) throw new Error('Could not load ' + path + ' (HTTP ' + res.status + ')');
+    return res.text();
+  };
+  const doc = new DOMParser().parseFromString(await get('../index.html'), 'text/html');
+  const files = [...doc.querySelectorAll('script[src]')].map(s => s.getAttribute('src'))
+    .filter(src => !/^([a-z]+:)?\/\//i.test(src)).map(src => src.split('?')[0]);
+  doc.querySelectorAll('script').forEach(s => s.remove());
+  const scripts = await Promise.all(files.map(f => get('../' + f)));
+  // The app writes to its <meta> tags (theme-color), so they come along.
+  const head = [...doc.head.querySelectorAll('meta')].map(m => m.outerHTML).join('');
+  return {head, body: doc.body.innerHTML, scripts};
+}
+
+// A fresh app with empty in-memory storage. Sync stays off, since nothing
+// saved says otherwise, so the app never reaches the network.
+function startApp(){
+  return new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    const shim = 'const mem = new Map();' +
+      'Object.defineProperty(window, "localStorage", {configurable: true, value: {' +
+      ' getItem: k => mem.has(k) ? mem.get(k) : null, setItem: (k, v) => { mem.set(k, String(v)); },' +
+      ' removeItem: k => { mem.delete(k); }, clear: () => mem.clear(),' +
+      ' key: i => [...mem.keys()][i] ?? null, get length(){ return mem.size; } }});' +
+      'window.onerror = (m) => { (window.__errors = window.__errors || []).push(String(m)); };';
+    frame.srcdoc = '<!doctype html><html><head>' + app.head + '<link rel="stylesheet" href="../styles.css">' +
+      '<script>' + shim + '<\/script></head><body>' + app.body +
+      app.scripts.map(s => '<script>' + s + '<\/script>').join('') + '</body></html>';
+    frame.onload = () => resolve(frame);
+    document.body.append(frame);
+  });
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+class Fail extends Error {}
+function expect(cond, msg){ if(!cond) throw new Fail(msg); }
+
+// Helpers bound to one running app. `v` reads the app's own variables.
+function driver(frame){
+  const w = frame.contentWindow, d = w.document;
+  const v = expr => w.eval(expr);
+  const el = id => d.getElementById(id);
+  const click = id => { const e = el(id); expect(e, '#' + id + ' is not on screen'); e.click(); };
+  // Rating waits out the card's 160 ms exit before the next one is drawn.
+  const settle = () => sleep(220);
+  const tab = () => { const t = d.querySelector('#stage .card .tab'); return t && t.textContent; };
+  const drawer = i => d.querySelector('#drawers .drawer:nth-child(' + i + ')').click();
+  // Shows the answer the way the settings ask: typed (and right) or tapped.
+  const reveal = () => {
+    const inp = el('typeInput');
+    if(inp){ inp.value = v('backText(current)'); click('checkBtn'); }
+    else el('cardBody').click();
+  };
+  const answer = async good => { reveal(); click(good ? 'btnGood' : 'btnAgain'); await settle(); };
+  const snapshot = () => v('JSON.stringify(cards.map(c => [c.word, c.box, c.due, c.changedAt || 0]))');
+  return {w, d, v, el, click, settle, tab, drawer, reveal, answer, snapshot};
+}
+
+// Sample deck, 20 words: boxes 1-4 hold 8/5/4/3, box 5 none. All are due.
+async function setupDeck(){
+  const frame = await startApp();
+  const a = driver(frame);
+  a.click('landingSample');
+  a.v(`{ const plan = [1,1,1,1,1,1,1,1,2,2,2,2,2,3,3,3,3,4,4,4];
+    deckCards().forEach((c, i) => { c.box = plan[i]; c.due = Date.now() - 1000; });
+    saveCards(); renderStats(); setMode('review'); }`);
+  await a.settle();
+  return a;
+}
+
+// Runs a whole box's practice to the end, checking nothing moves.
+async function practiseBox(a, box, {again = false} = {}){
+  a.drawer(box);
+  expect(a.el('boxPracticeBtn').style.display !== 'none', 'no Practice button for box ' + box);
+  const before = a.snapshot();
+  a.click('boxPracticeBtn');
+  await a.settle();
+  expect(a.v('practiceMode') && a.v('mode') === 'review', 'practice did not start in Review');
+  for(let n = 0; a.v('!!current'); n++){
+    expect(n < 40, 'practice never ended');
+    expect(a.v('current.box') === box, 'a word from box ' + a.v('current.box') + ' came up in box ' + box + ' practice');
+    expect(/practice|тренировка|mashq/i.test(a.tab()), 'a practice card shows "' + a.tab() + '"');
+    await a.answer(!(again && n === 0));
+  }
+  expect(a.snapshot() === before, 'practice changed a box, due date or edit time');
+}
+
+// The check every test ends on: the next scheduled card is not a practice
+// card, and Good moves it up a box and schedules it.
+async function goodPromotes(a){
+  expect(a.v('!!current'), 'no review card on screen');
+  expect(!a.v('practiceMode'), 'practice mode is still on in scheduled review');
+  const word = a.v('current.word'), box = a.v('current.box');
+  expect(!/practice/i.test(a.tab()), 'the scheduled card shows "' + a.tab() + '"');
+  await a.answer(true);
+  const c = a.v(`JSON.stringify(deckCards().find(c => c.word === ${JSON.stringify(word)}))`);
+  const card = JSON.parse(c), want = Math.min(box + 1, 5);
+  expect(card.box === want, '"' + word + '" stayed in box ' + card.box + ' after Good (want ' + want + ')');
+  const days = a.v('INTERVAL_DAYS[' + want + '] * DAY');
+  expect(Math.abs(card.due - (Date.now() + days)) < 60000, '"' + word + '" was not rescheduled');
+  return 'box ' + box + ' → ' + want;
+}
+
+/* ---------- Tests ---------- */
+
+const TESTS = [
+  ['Box practice ends → Review due words → Good promotes', async a => {
+    await practiseBox(a, 4);
+    a.click('reviewDueBtn'); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Box practice with an Again ends → Review due words → Good promotes', async a => {
+    await practiseBox(a, 3, {again: true});
+    a.click('reviewDueBtn'); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Box practice started from Learn ends → Review due words → Good promotes', async a => {
+    a.d.querySelector('.tab-btn[data-mode="learn"]').click();
+    await practiseBox(a, 4);
+    a.click('reviewDueBtn'); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Typing and reverse: box practice ends → Review due words → Good promotes', async a => {
+    a.click('typeChip'); a.click('dirChip');
+    await practiseBox(a, 4);
+    a.click('reviewDueBtn'); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Two box practices in a row → Review due words → Good promotes', async a => {
+    await practiseBox(a, 4);
+    await practiseBox(a, 3);
+    a.click('reviewDueBtn'); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Box practice left mid-way by the Review tab → Good promotes', async a => {
+    a.drawer(3); a.click('boxPracticeBtn'); await a.settle();
+    await a.answer(true);
+    a.d.querySelector('.tab-btn[data-mode="review"]').click(); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Box practice left for Learn, Quiz and Match, then Review → Good promotes', async a => {
+    a.drawer(3); a.click('boxPracticeBtn'); await a.settle();
+    for(const m of ['learn', 'quiz', 'match', 'review']) a.d.querySelector('.tab-btn[data-mode="' + m + '"]').click();
+    await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Box practice left by switching deck and back → Good promotes', async a => {
+    a.v("createDeck('German', 'de-DE'); switchDeck('default')");
+    a.drawer(3); a.click('boxPracticeBtn'); await a.settle();
+    a.v("switchDeck(decks.find(d => d.id !== 'default').id); switchDeck('default')");
+    await a.settle();
+    return goodPromotes(a);
+  }],
+  ['Practice anyway ends, words fall due → Review tab → Good promotes', async a => {
+    a.v("deckCards().forEach(c => c.due = Date.now() + 5 * DAY); saveCards(); setMode('review')");
+    a.click('practiceBtn'); await a.settle();
+    expect(a.v('practiceMode') && a.v('queue.length + 1') === a.v('deckCards().length'), 'Practice anyway did not take the whole deck');
+    while(a.v('!!current')) await a.answer(true);
+    a.v("deckCards().forEach(c => c.due = Date.now() - 1000); saveCards()");
+    a.d.querySelector('.tab-btn[data-mode="review"]').click(); await a.settle();
+    return goodPromotes(a);
+  }],
+  ['A quick second tap on Good rates once and throws nothing', async a => {
+    a.reveal();
+    const word = a.v('current.word'), box = a.v('current.box');
+    a.click('btnGood'); a.el('btnGood').click();
+    await a.settle();
+    expect(a.v(`deckCards().find(c => c.word === ${JSON.stringify(word)}).box`) === box + 1, 'the card did not move up exactly one box');
+    expect(!a.w.__errors, 'the second tap threw: ' + a.w.__errors);
+    return goodPromotes(a);
+  }],
+];
+
+/* ---------- Page ---------- */
+
+function row(ok, name, detail){
+  const li = document.createElement('li');
+  const b = document.createElement('span');
+  b.className = 'badge ' + (ok ? 'pass' : 'fail');
+  b.textContent = ok ? 'PASS' : 'FAIL';
+  const n = document.createElement('span');
+  n.className = 'name';
+  n.textContent = name;
+  li.append(b, n);
+  if(detail){
+    const d = document.createElement('span');
+    d.className = 'detail';
+    d.textContent = detail;
+    li.append(d);
+  }
+  document.getElementById('tests').append(li);
+}
+
+async function run(){
+  const btn = document.getElementById('run'), summary = document.getElementById('summary');
+  btn.disabled = true;
+  document.getElementById('tests').textContent = '';
+  summary.className = ''; summary.textContent = 'Running…';
+  const results = {tests: [], passed: 0, failed: 0};
+  window.__results = null;
+  try{
+    app = app || await loadApp();
+    for(const [name, fn] of TESTS){
+      let ok = true, detail = '', a = null;
+      try{
+        a = await setupDeck();
+        detail = await fn(a) || '';
+        if(a.w.__errors) throw new Fail('the app threw: ' + a.w.__errors.join('; '));
+      }catch(e){ ok = false; detail = e instanceof Fail ? e.message : 'Error: ' + e.message; }
+      if(a) a.w.frameElement.remove();
+      row(ok, name, detail);
+      results.tests.push({name, ok, detail});
+      ok ? results.passed++ : results.failed++;
+    }
+    summary.className = results.failed ? 'fail' : 'pass';
+    summary.textContent = results.failed ? results.failed + ' of ' + TESTS.length + ' failed' : 'All ' + TESTS.length + ' passed';
+  }catch(e){
+    summary.className = 'fail';
+    summary.textContent = 'Could not run: ' + e.message;
+    if(location.protocol === 'file:') summary.textContent += ' (open this page over http(s), not as a file)';
+    results.error = e.message;
+  }
+  window.__results = results;
+  btn.disabled = false;
+}
+
+document.getElementById('run').addEventListener('click', run);
+</script>
+</body>
+</html>

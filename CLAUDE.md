@@ -6,6 +6,7 @@ A Leitner flashcard app with no build step and no dependencies, hosted on GitHub
 
 - **Run `scripts/stamp.sh` after changing any CSS or JS file**, and commit the updated `index.html` with it. Each link carries a `?v=` stamp from the file's contents, so phones and home-screen apps never pair a new `index.html` with a stale cached file. The "Check cache stamps" GitHub Action fails any push with a stale stamp.
 - **Run `tests/merge-tests.html` before committing anything that touches sync, storage or decks** (`js/sync.js`, `js/storage.js`, `js/decks.js`, or anything the merge uses). Serve the repo over http (`python3 -m http.server` in the repo root), open `/tests/merge-tests.html`, press Run tests, and commit only if all pass.
+- **Run `tests/practice-tests.html` before committing anything that touches studying** (`js/study.js`, `js/words.js`, `js/ui.js`): it checks that practice never moves a word and that scheduled review still does after any practice session. Open it the same way and press Run tests.
 - **Commit directly to `main`.**
 - **Never commit screenshots or test artifacts.** Keep them outside the repo.
 - **New UI strings need English, Russian and Uzbek.** Add each key to all three entries of `I18N` in `js/i18n.js`. Uzbek is written in Latin script.

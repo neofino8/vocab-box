@@ -66,7 +66,7 @@ The site uses [GoatCounter](https://www.goatcounter.com) for anonymous visit cou
 
 ## Running it yourself
 
-The app is `index.html`, [`styles.css`](styles.css) and the scripts in [`js/`](js/), loaded in a fixed order by plain `<script>` tags — no build step, no dependencies. Fork this repo and enable GitHub Pages to host your own copy. To run it locally, serve the repo folder over http, for example with `python3 -m http.server` in the repo root, and open `http://localhost:8000`; opening `index.html` straight from disk works too, but [`tests/merge-tests.html`](tests/merge-tests.html) needs http.
+The app is `index.html`, [`styles.css`](styles.css) and the scripts in [`js/`](js/), loaded in a fixed order by plain `<script>` tags — no build step, no dependencies. Fork this repo and enable GitHub Pages to host your own copy. To run it locally, serve the repo folder over http, for example with `python3 -m http.server` in the repo root, and open `http://localhost:8000`; opening `index.html` straight from disk works too, but the test pages, [`tests/merge-tests.html`](tests/merge-tests.html) for sync merging and [`tests/practice-tests.html`](tests/practice-tests.html) for practice and review, need http.
 
 Every stylesheet and script link in `index.html` carries a stamp, such as `js/sync.js?v=9d4135d2`, taken from the file's contents, so a phone never pairs a new page with a stale cached file. After changing any CSS or JS file, run [`scripts/stamp.sh`](scripts/stamp.sh) to update the stamps; a GitHub Action runs `scripts/stamp.sh --check` on every push and fails if one is out of date.
 

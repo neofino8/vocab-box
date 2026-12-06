@@ -3,15 +3,21 @@ function dueCards(){
   return deckCards().filter(c => c.due <= now);
 }
 
+// Whether the card on screen is a real review, settled when it is drawn so the
+// tab it shows and what Good does always agree.
+let currentCounts = true;
+
 function buildQueue(){
   queue = dueCards().sort(()=>Math.random()-0.5);
   practiceMode = false;
 }
 
-// Practice runs through words whether or not they are due. It can send a word
-// down (Again returns it to box 1, due now) but never up: Good changes nothing.
-// Reviews still count toward the stats. With a box, only that box's words come
-// up. It always runs as a Review session.
+// Practice runs through words whether or not they are due. A word that is due
+// is a real review however the session started: Good moves it up, Again sends
+// it to box 1. A word not due yet can go down (Again returns it to box 1, due
+// now) but never up: Good changes nothing. Reviews still count toward the
+// stats. With a box, only that box's words come up. It always runs as a Review
+// session.
 function startPractice(box){
   if(mode !== 'review') setMode('review');
   queue = deckCards().filter(c => !box || c.box === box).sort(()=>Math.random()-0.5);
@@ -514,6 +520,7 @@ function renderCard(animateIn){
       return;
     }
     current = queue.shift();
+    currentCounts = !practiceMode || current.due <= Date.now();
     flipped = false;
     answered = false;
     lastAnswerCorrect = null;
@@ -523,7 +530,7 @@ function renderCard(animateIn){
   card.className = 'card' + (animateIn ? ' entering' : '');
   const showSpeaker = settings.direction === 'normal' || flipped;
   card.innerHTML =
-    '<div class="tab' + (practiceMode ? ' practice' : '') + '">' + (practiceMode ? t('practiceTab') : t('boxShort', {n: current.box})) + '</div>' +
+    '<div class="tab' + (currentCounts ? '' : ' practice') + '">' + (currentCounts ? t('boxShort', {n: current.box}) : t('practiceTab')) + '</div>' +
     (showSpeaker ? '<button class="speak-btn" id="speakBtn" title="' + t('pronounce') + '" aria-label="' + t('pronounce') + '">' + SPEAKER_SVG + '</button>' : '') +
     '<div class="holes"><div class="hole"></div><div class="hole"></div></div>' +
     '<div class="card-body" id="cardBody"></div>';
@@ -616,8 +623,9 @@ function rate(good){
   if(cardEl) cardEl.classList.add('leaving');
 
   // Again sends the word back to box 1, due now, in practice too: a miss is
-  // real evidence it was forgotten. Good only moves it up in scheduled review,
-  // since a right answer while cramming says little about what has stuck.
+  // real evidence it was forgotten. Good moves it up only when the word was
+  // due, since a right answer on a word not due yet says little about what
+  // has stuck.
   if(!good){
     card.box = 1;
     card.due = Date.now();
@@ -625,7 +633,7 @@ function rate(good){
     saveCards();
     const pos = Math.min(queue.length, 2);
     queue.splice(pos, 0, card);
-  } else if(!practiceMode){
+  } else if(currentCounts){
     card.box = Math.min(card.box + 1, 5);
     card.due = Date.now() + INTERVAL_DAYS[card.box] * DAY;
     touch(card);

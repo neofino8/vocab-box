@@ -259,24 +259,34 @@ function deleteWord(id){
   showUndo(t('deletedWord', {w: '<bdi>' + escapeHtml(card.word) + '</bdi>'}));
 }
 
+// Deletes the open box's words, or with no box open every word in the deck.
+// Like "Practice these words", it takes the whole box whatever the search shows.
 function deleteAllWords(){
-  const mine = deckCards();
-  if(mine.length === 0) return;
-  const n = mine.length;
-  if(!confirm(t('confirmDeleteAll', {n: count('word', n)}))) return;
-  lastDeleted = mine;
+  const box = boxFilter;
+  const doomed = box ? deckCards().filter(c => c.box === box) : deckCards();
+  if(doomed.length === 0) return;
+  const n = doomed.length;
+  const ask = box ? t('confirmDeleteBox', {n: count('word', n), b: box}) : t('confirmDeleteAll', {n: count('word', n)});
+  if(!confirm(ask)) return;
+  const gone = new Set(doomed);
+  lastDeleted = doomed;
   lastDeletedDeck = null;
-  cards = cards.filter(c => c.deck !== currentDeck);
+  cards = cards.filter(c => !gone.has(c));
   addTombstones(lastDeleted);
-  queue = [];
-  current = null;
-  practiceMode = false;
+  if(box){
+    queue = queue.filter(c => !gone.has(c));
+    if(current && gone.has(current)) current = null;
+  } else {
+    queue = [];
+    current = null;
+    practiceMode = false;
+  }
   saveCards();
   renderStats();
   renderStatsPanel();
   renderWordList();
-  renderCard(false);
-  showUndo(t('deletedAll', {n: count('word', n)}));
+  if(!current) renderCard(false);
+  showUndo(box ? t('deletedBox', {n: count('word', n), b: box}) : t('deletedAll', {n: count('word', n)}));
 }
 
 // The undo bar shows next to whatever was deleted: the word list, or the
@@ -363,6 +373,9 @@ function renderWordList(){
   }
   // The whole box, whatever the search shows.
   document.getElementById('boxPracticeBtn').style.display = boxFilter && pool.length ? '' : 'none';
+  const del = document.getElementById('deleteAllBtn');
+  del.textContent = boxFilter ? t('deleteBoxBtn', {b: boxFilter}) : t('deleteAllBtn');
+  del.style.display = boxFilter && !pool.length ? 'none' : '';
   wrap.innerHTML = '';
   if(shown.length === 0){
     wrap.innerHTML = '<div class="word-list-empty">' + (pool.length === 0 ? (boxFilter ? t('noWordsInBox') : t('noWordsYet')) : t('noFilterMatch')) + '</div>';

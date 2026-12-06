@@ -56,7 +56,8 @@
     Along the way it checks the practice rule: a word that is due counts as a real review however the
     session started (its card shows its box, Good moves it up, Again sends it to Box 1), while for a word
     not due yet (its card shows Practice) Good leaves its box and due date alone and Again sends it to
-    Box 1, due now. The frame gets its own in-memory
+    Box 1, due now. It also checks that deleting all words in one box leaves the other boxes alone
+    and that Undo brings the box back. The frame gets its own in-memory
     storage, so nothing in this browser's saved words or sync is touched.</p>
   <p>Open this page over http(s), for example with <code>python3 -m http.server</code> in the repo root.</p>
   <button id="run">Run tests</button>
@@ -389,6 +390,54 @@ const TESTS = [
     a.v("deckCards().forEach(c => c.due = Date.now() - 1000); saveCards()");
     a.d.querySelector('.tab-btn[data-mode="review"]').click(); await a.settle();
     return goodPromotes(a);
+  }],
+  ['Delete all words in Box 1 leaves Boxes 2–5 untouched, and Undo restores Box 1', async a => {
+    // Put one word in box 5 so every box but 1 has something to keep.
+    a.v("deckCards().find(c => c.box === 4).box = 5; saveCards(); renderStats()");
+    const rows = () => JSON.parse(a.v('JSON.stringify(deckCards().map(c => [c.id, c.word, c.box, c.due, c.changedAt || 0]))'));
+    const start = rows(), box1 = start.filter(r => r[2] === 1), rest = start.filter(r => r[2] !== 1);
+    // A search that hides most of box 1 must not narrow what gets deleted.
+    a.drawer(1);
+    a.el('wordFilter').value = 'zzz'; a.el('wordFilter').dispatchEvent(new a.w.Event('input'));
+    const btn = a.el('deleteAllBtn');
+    expect(btn.style.display !== 'none', 'the delete button is hidden for box 1');
+    expect(btn.textContent === 'Delete all words in Box 1', 'the button reads "' + btn.textContent + '"');
+    let asked = null;
+    a.w.confirm = msg => { asked = msg; return true; };
+    btn.click();
+    expect(asked === 'Delete ' + box1.length + ' words in Box 1?', 'the confirm said "' + asked + '"');
+    const after = rows();
+    expect(!after.some(r => r[2] === 1), 'box 1 still has words');
+    expect(JSON.stringify(after.slice().sort()) === JSON.stringify(rest.slice().sort()), 'boxes 2–5 changed');
+    const tombs = a.v('tombstones.map(tb => tb.word)');
+    box1.forEach(r => expect(tombs.includes(a.v('normWord(' + JSON.stringify(r[1]) + ')')), 'no tombstone for "' + r[1] + '"'));
+    expect(tombs.length === box1.length, 'want ' + box1.length + ' tombstones, got ' + tombs.length);
+    expect(btn.style.display === 'none', 'the delete button still shows for the empty box');
+    const undo = a.d.querySelector('#undoRow .undo-btn');
+    expect(undo, 'no Undo after deleting the box');
+    undo.click();
+    const back = rows();
+    expect(back.length === start.length, 'Undo brought back ' + (back.length - rest.length) + ' of ' + box1.length + ' words');
+    const sameBut = r => JSON.stringify(r.slice(0, 4));
+    expect(JSON.stringify(back.filter(r => r[2] === 1).map(sameBut).sort()) === JSON.stringify(box1.map(sameBut).sort()),
+      'Undo did not restore box 1 exactly');
+    expect(JSON.stringify(back.filter(r => r[2] !== 1).sort()) === JSON.stringify(rest.slice().sort()), 'Undo changed boxes 2–5');
+    expect(a.v('tombstones.length') === 0, 'Undo left tombstones behind');
+    expect(btn.style.display !== 'none', 'the delete button is still hidden after Undo');
+    return box1.length + ' words deleted from box 1 and restored';
+  }],
+  ['With no box open, Delete all words still deletes the whole deck', async a => {
+    const btn = a.el('deleteAllBtn');
+    expect(btn.textContent === 'Delete all words', 'the button reads "' + btn.textContent + '"');
+    const n = a.v('deckCards().length');
+    let asked = null;
+    a.w.confirm = msg => { asked = msg; return true; };
+    btn.click();
+    expect(/^Delete all 20 words\?/.test(asked), 'the confirm said "' + asked + '"');
+    expect(a.v('deckCards().length') === 0, 'words are left in the deck');
+    a.d.querySelector('#undoRow .undo-btn').click();
+    expect(a.v('deckCards().length') === n, 'Undo did not restore the deck');
+    return n + ' words deleted and restored';
   }],
   ['A quick second tap on Good rates once and throws nothing', async a => {
     a.reveal();

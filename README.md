@@ -37,7 +37,7 @@ Answer **Good** and the word moves up a box, so you see it less often. Answer **
 
 **Managing words**
 - Bulk import: paste a list, one per line, as `word — translation` (numbering optional)
-- Full word list with search, delete, and delete-all — all with undo
+- Full word list with search, delete, and delete-all for the whole deck or one box — all with undo
 - Move any word between boxes manually
 - Tap any box to see exactly which words are in it
 - Sample deck to try the app instantly

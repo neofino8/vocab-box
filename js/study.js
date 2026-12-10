@@ -3,8 +3,9 @@ function dueCards(){
   return deckCards().filter(c => c.due <= now);
 }
 
-// Whether the card on screen is a real review, settled when it is drawn so the
-// tab it shows and what Good does always agree.
+// Whether the card on screen is a real review: it is due. Settled when the
+// card is drawn, and again when a sync changes it, so the tab it shows and
+// what Good does always agree.
 let currentCounts = true;
 
 function buildQueue(){
@@ -157,7 +158,7 @@ function learnRow(c, i){
   btn.disabled = c.seen;
   btn.addEventListener('click', ()=>{
     if(btn.disabled) return;
-    markKnown(c, 3);
+    if(!markKnown(c)) return;
     // Update this row only, so the list does not jump under the reader.
     const badge = row.querySelector('.learn-row-new');
     if(badge) badge.remove();
@@ -209,7 +210,7 @@ function renderLearn(){
     '<div class="learn-nav">' +
       '<button class="btn-nav" id="learnPrev"' + (learnIdx===0?' disabled':'') + '>←</button>' +
       '<button class="btn-practice-this" id="learnPractice">' + t('stillLearning') + '</button>' +
-      '<button class="btn-know" id="learnKnow">' + t('learnKnow') + '</button>' +
+      (c.seen ? '' : '<button class="btn-know" id="learnKnow">' + t('learnKnow') + '</button>') +
       '<button class="btn-nav" id="learnNext"' + (learnIdx>=learnList.length-1?' disabled':'') + '>→</button>' +
     '</div>' +
     learnStatsHtml();
@@ -220,23 +221,45 @@ function renderLearn(){
   updateSpeakers();
   wrap.querySelector('#learnPrev').addEventListener('click', ()=>{ learnIdx--; renderLearn(); });
   wrap.querySelector('#learnNext').addEventListener('click', ()=>{ learnIdx++; renderLearn(); });
-  wrap.querySelector('#learnKnow').addEventListener('click', ()=>introduce(c, 3));
-  wrap.querySelector('#learnPractice').addEventListener('click', ()=>introduce(c, 1));
+  const know = wrap.querySelector('#learnKnow');
+  if(know) know.addEventListener('click', ()=>introduce(c, true));
+  wrap.querySelector('#learnPractice').addEventListener('click', ()=>introduce(c, false));
 }
 
-function markKnown(card, box){
+// "I know it" is for new words only: it marks the word seen and puts it in
+// box 3. A new word can already be higher, through Review or Quiz, which
+// don't mark words seen; it stays where it is. A seen word never moves.
+function markKnown(card){
+  if(card.seen) return false;
   card.seen = true;
-  card.box = box;
-  card.due = box === 1 ? Date.now() : Date.now() + INTERVAL_DAYS[box] * DAY;
+  if(card.box < 3){
+    card.box = 3;
+    card.due = Date.now() + INTERVAL_DAYS[3] * DAY;
+  }
   touch(card);
+  learnSaved();
+  return true;
+}
+
+// "Still learning" sends any word to box 1, due now: a reset, like Again.
+function markLearning(card){
+  card.seen = true;
+  card.box = 1;
+  card.due = Date.now();
+  touch(card, 'reset');
+  learnSaved();
+}
+
+function learnSaved(){
   saveCards();
   renderStats();
   renderStatsPanel();
   renderWordList();
 }
 
-function introduce(card, box){
-  markKnown(card, box);
+function introduce(card, known){
+  if(known) markKnown(card);
+  else markLearning(card);
   if(learnIdx < learnList.length - 1) learnIdx++;
   renderLearn();
 }
@@ -335,16 +358,20 @@ function answerQuiz(pickedId){
   quizScore.total++;
   if(correct) quizScore.right++;
 
+  // The same rules as Review: a right answer is Good, so it moves the word up
+  // only if it is due; a wrong one is Again, a reset to box 1.
   const card = quiz.card;
-  if(correct){
-    card.box = Math.min(card.box + 1, 5);
-    card.due = Date.now() + INTERVAL_DAYS[card.box] * DAY;
-  } else {
+  if(!correct){
     card.box = 1;
     card.due = Date.now();
+    touch(card, 'reset');
+    saveCards();
+  } else if(card.due <= Date.now()){
+    card.box = Math.min(card.box + 1, 5);
+    card.due = Date.now() + INTERVAL_DAYS[card.box] * DAY;
+    touch(card);
+    saveCards();
   }
-  touch(card);
-  saveCards();
   logReview(card.deck);
   renderStats();
   renderStatsPanel();
@@ -520,7 +547,7 @@ function renderCard(animateIn){
       return;
     }
     current = queue.shift();
-    currentCounts = !practiceMode || current.due <= Date.now();
+    currentCounts = current.due <= Date.now();
     flipped = false;
     answered = false;
     lastAnswerCorrect = null;
@@ -530,7 +557,7 @@ function renderCard(animateIn){
   card.className = 'card' + (animateIn ? ' entering' : '');
   const showSpeaker = settings.direction === 'normal' || flipped;
   card.innerHTML =
-    '<div class="tab' + (currentCounts ? '' : ' practice') + '">' + (currentCounts ? t('boxShort', {n: current.box}) : t('practiceTab')) + '</div>' +
+    '<div class="tab' + (currentCounts ? '' : ' practice') + '">' + tabText() + '</div>' +
     (showSpeaker ? '<button class="speak-btn" id="speakBtn" title="' + t('pronounce') + '" aria-label="' + t('pronounce') + '">' + SPEAKER_SVG + '</button>' : '') +
     '<div class="holes"><div class="hole"></div><div class="hole"></div></div>' +
     '<div class="card-body" id="cardBody"></div>';
@@ -564,6 +591,50 @@ function renderCard(animateIn){
   }
 
   if(flipped) showRateButtons();
+}
+
+function tabText(){
+  return currentCounts ? t('boxShort', {n: current.box}) : t('practiceTab');
+}
+
+// Settles again whether the card on screen counts, after a sync changed it:
+// a word reviewed on another device meanwhile is no longer due, so Good now
+// leaves it where it is. Only the tab is redrawn, so a half-typed answer
+// stays.
+function recheckCurrent(){
+  if(!current) return;
+  currentCounts = current.due <= Date.now();
+  const tab = document.querySelector('#stage .card .tab');
+  if(!tab) return;
+  tab.className = 'tab' + (currentCounts ? '' : ' practice');
+  tab.textContent = tabText();
+}
+
+// Takes deleted cards out of whatever is being studied: the review queue,
+// the card on screen, the Learn list (keeping the word on screen, or moving
+// on to the next one still there), the quiz question and the match.
+function dropFromStudy(gone){
+  if(!gone.size) return;
+  queue = queue.filter(c => !gone.has(c));
+  if(current && gone.has(current)) current = null;
+  if(learnList.some(c => gone.has(c))){
+    let i = learnIdx;
+    while(i < learnList.length && gone.has(learnList[i])) i++;
+    const keep = learnList[i];
+    learnList = learnList.filter(c => !gone.has(c));
+    learnIdx = keep ? learnList.indexOf(keep) : Math.max(learnList.length - 1, 0);
+  }
+  if(quiz && (gone.has(quiz.card) || quiz.options.some(o => gone.has(o)))) quiz = null;
+  if(match && !match.over){
+    const ids = new Set([...gone].map(c => c.id));
+    if(match.left.some(x => !x.done && ids.has(x.id))) dealMatch();
+  }
+}
+
+// Redraws the study area after its cards changed. A review card still on
+// screen is left as it is.
+function redrawStudy(){
+  if(mode !== 'review' || !current) renderCard(false);
 }
 
 function flip(){
@@ -629,7 +700,7 @@ function rate(good){
   if(!good){
     card.box = 1;
     card.due = Date.now();
-    touch(card);
+    touch(card, 'reset');
     saveCards();
     const pos = Math.min(queue.length, 2);
     queue.splice(pos, 0, card);

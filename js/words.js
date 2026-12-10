@@ -41,26 +41,28 @@ function importBackup(file){
         const translation = imp.translation.trim().normalize('NFC');
         if(!word || !translation) return;
         const deck = deckFor.get(imp.deck) || adoptDeck(null);
-        const box = Math.min(Math.max(Math.round(+imp.box) || 1, 1), 5);
+        // The backup's copy of the card, as another device would send it.
+        // Cards from older backups lack some fields: they count as seen and
+        // due now.
+        const theirs = syncCard(Object.assign({}, imp, {deck, word, translation,
+          seen: imp.seen !== undefined ? !!imp.seen : true, due: +imp.due || Date.now()}));
         const existing = cards.find(c => c.deck === deck && normWord(c.word) === normWord(word));
         if(existing){
-          if(box > existing.box){
-            existing.box = box;
-            existing.due = imp.due || Date.now();
-            touch(existing);
-            updated++;
-          }
+          // It merges in exactly as a sync would, so an older backup can't
+          // undo a miss, a move or a newer translation made since.
+          const m = mergeEntries([syncCard(existing), theirs]);
+          if(m.box !== existing.box || m.due !== existing.due || m.seen !== !!existing.seen
+             || m.translation !== existing.translation || m.word !== existing.word) updated++;
+          Object.assign(existing, m);
         } else {
-          cards.push({
-            id: imp.id && !cards.some(c => c.id === imp.id) ? imp.id : (Date.now() + '-' + Math.random().toString(36).slice(2,8)),
-            deck,
-            word,
-            translation,
-            box,
-            seen: imp.seen !== undefined ? imp.seen : true,
-            due: imp.due || Date.now(),
-            changedAt: addedStamp(deck, word, typeof imp.changedAt === 'number' ? imp.changedAt : 0)
-          });
+          // Bringing back a word deleted here is deliberate: like adding it
+          // again, it beats the deletion, here and on synced devices.
+          const k = cardKey(deck, word);
+          const readded = tombstones.some(tb => cardKey(tb.deck, tb.word) === k);
+          const at = addedStamp(deck, word, theirs.changedAt);
+          cards.push(Object.assign({
+            id: imp.id && !cards.some(c => c.id === imp.id) ? imp.id : (Date.now() + '-' + Math.random().toString(36).slice(2,8))
+          }, theirs, readded ? {changedAt: at, resetAt: at, transAt: at} : {}));
           addedTo.add(deck);
           added++;
         }
@@ -154,10 +156,11 @@ function parseBulk(text){
         dupSame.push(word);
       } else {
         existing.translation = translation;
-        touch(existing);
+        touch(existing, 'translation');
         dupChanged.push(word);
       }
     } else {
+      const at = addedStamp(currentDeck, word, 0);
       cards.push({
         id: Date.now() + '-' + Math.random().toString(36).slice(2,8),
         deck: currentDeck,
@@ -165,7 +168,7 @@ function parseBulk(text){
         box: 1,
         seen: false,
         due: Date.now(),
-        changedAt: addedStamp(currentDeck, word, 0)
+        changedAt: at, resetAt: at, transAt: at
       });
       added++;
     }
@@ -206,11 +209,12 @@ function loadSampleDeck(){
   const sample = SAMPLE_DECKS[(I18N[lang] || I18N.en).sampleDeck] || SAMPLE_DECKS.ru;
   sample.forEach(([word, translation])=>{
     if(cards.find(c => c.deck === currentDeck && normWord(c.word) === normWord(word))) return;
+    const at = addedStamp(currentDeck, word, 0);
     cards.push({
       id: Date.now() + '-' + Math.random().toString(36).slice(2,8),
       deck: currentDeck,
       word, translation, box:1, seen:false, due: Date.now(),
-      changedAt: addedStamp(currentDeck, word, 0)
+      changedAt: at, resetAt: at, transAt: at
     });
   });
   saveCards();
@@ -231,7 +235,7 @@ function moveWord(id, box){
   if(!card) return;
   card.box = Math.min(Math.max(box,1),5);
   card.due = Date.now();
-  touch(card);
+  touch(card, 'reset');
   saveCards();
   buildQueue();
   renderStats();
@@ -247,15 +251,12 @@ function deleteWord(id){
   lastDeletedDeck = null;
   cards = cards.filter(c => c.id !== id);
   addTombstones([card]);
-  queue = queue.filter(c => c.id !== id);
-  if(current && current.id === id){
-    current = null;
-    renderCard(false);
-  }
+  dropFromStudy(new Set([card]));
   saveCards();
   renderStats();
   renderStatsPanel();
   renderWordList();
+  redrawStudy();
   showUndo(t('deletedWord', {w: '<bdi>' + escapeHtml(card.word) + '</bdi>'}));
 }
 
@@ -273,19 +274,13 @@ function deleteAllWords(){
   lastDeletedDeck = null;
   cards = cards.filter(c => !gone.has(c));
   addTombstones(lastDeleted);
-  if(box){
-    queue = queue.filter(c => !gone.has(c));
-    if(current && gone.has(current)) current = null;
-  } else {
-    queue = [];
-    current = null;
-    practiceMode = false;
-  }
+  dropFromStudy(gone);
+  if(!box) practiceMode = false;
   saveCards();
   renderStats();
   renderStatsPanel();
   renderWordList();
-  if(!current) renderCard(false);
+  redrawStudy();
   showUndo(box ? t('deletedBox', {n: count('word', n), b: box}) : t('deletedAll', {n: count('word', n)}));
 }
 
@@ -311,17 +306,27 @@ function hideUndo(){
 
 function undoDelete(){
   if(!lastDeleted) return;
-  // Restoring is a fresh edit, so it beats the tombstone even if the deletion
-  // has already reached other devices.
   const deck = lastDeletedDeck;
   if(deck){
     deckTombstones = deckTombstones.filter(tb => tb.id !== deck.id);
     if(!deckById(deck.id)) decks.push(Object.assign({}, deck, {changedAt: Date.now(), activeAt: Date.now()}));
     saveDecks();
   }
-  lastDeleted.forEach(touch);
+  // A word added again since it was deleted gives way to the deleted one, so
+  // no word is ever in a deck twice. Restoring is a fresh edit and a reset to
+  // the box the word had, so it beats the tombstone even if the deletion has
+  // already reached other devices; replacing a word added again also dates
+  // the restored translation, so it beats the new one there too.
+  const back = new Set(lastDeleted.map(c => cardKey(c.deck, c.word)));
+  const readded = new Set(cards.filter(c => back.has(cardKey(c.deck, c.word))));
+  const replaced = new Set([...readded].map(c => cardKey(c.deck, c.word)));
+  lastDeleted.forEach(c=>{
+    if(replaced.has(cardKey(c.deck, c.word))) touch(c, 'reset', 'translation');
+    else touch(c, 'reset');
+  });
   clearTombstones(lastDeleted);
-  cards = cards.concat(lastDeleted);
+  cards = cards.filter(c => !readded.has(c)).concat(lastDeleted);
+  dropFromStudy(readded);
   lastDeleted = null;
   lastDeletedDeck = null;
   clearTimeout(undoTimer);
@@ -329,10 +334,16 @@ function undoDelete(){
   saveCards();
   if(deck){ switchDeck(deck.id); return; }
   buildQueue();
+  // The restored words go back into Learn, which keeps the word on screen.
+  if(learnList.length){
+    const shown = learnList[learnIdx];
+    buildLearnList();
+    learnIdx = Math.max(learnList.indexOf(shown), 0);
+  }
   renderStats();
   renderStatsPanel();
   renderWordList();
-  if(!current) renderCard(false);
+  redrawStudy();
 }
 
 // Translations are separated lists like "достоинство, заслуга; заслужить", so a

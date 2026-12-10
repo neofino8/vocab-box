@@ -58,7 +58,7 @@ const I18N = {
       exportBtn: 'Export backup', importBtn: 'Import',
       backupDone: 'Backup downloaded.',
       backupBad: 'Could not read that file. Is it a Vocab Box backup?',
-      imported: '{added} added', importedProgressed: ', {n} progressed',
+      imported: '{added} added', importedProgressed: ', {n} updated',
 
       syncTitle: 'Sync across devices',
       syncIntro: 'Keep the same words on your phone and computer. No account — just a code.',

@@ -47,6 +47,16 @@ function loadAll(){
         c.changedAt = 0;
         repaired = true;
       }
+      // Cards from before reset and translation times were kept take their
+      // edit time for both, which merges them as before: newest edit wins.
+      if(typeof c.resetAt !== 'number'){
+        c.resetAt = c.changedAt;
+        repaired = true;
+      }
+      if(typeof c.transAt !== 'number'){
+        c.transAt = c.changedAt;
+        repaired = true;
+      }
       // Cards from before decks all go to the default deck. Their edit times
       // are kept, so progress merges exactly as it did before.
       if(deckIdOr(c.deck) !== c.deck){
@@ -144,14 +154,22 @@ function normWord(word){
 function cardKey(deck, word){
   return deck + '\u0000' + normWord(word);
 }
-// Records a deliberate change to a card's box, translation or seen state.
-function touch(card){
-  card.changedAt = Date.now();
+// Records a deliberate change to a card's box, due date, seen state or
+// translation. Some changes also date a part of the card, which is how the
+// merge tells the newer part from the older (see mergeEntries): 'reset' for
+// sending it to box 1 or moving it in the word list, 'translation' for a
+// new translation.
+function touch(card, ...parts){
+  const now = Date.now();
+  card.changedAt = now;
+  if(parts.includes('reset')) card.resetAt = now;
+  if(parts.includes('translation')) card.transAt = now;
 }
-// Edit time for a card being added. A new card carries no history, so it
-// gets `base` (0 unless it came with one) and cannot override progress made
-// on another device. Re-adding a word deleted here is deliberate, though, so
-// it gets a real time that beats the deletion, and the tombstone goes.
+// Edit time for a card being added, also used as its reset and translation
+// times. A new card carries no history, so it gets `base` (0 unless it came
+// with one) and cannot override progress made on another device. Re-adding
+// a word deleted here is deliberate, though, so it gets a real time that
+// beats the deletion, and the tombstone goes.
 function addedStamp(deck, word, base){
   const k = cardKey(deck, word);
   const i = tombstones.findIndex(tb => cardKey(tb.deck, tb.word) === k);

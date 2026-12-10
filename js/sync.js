@@ -42,19 +42,37 @@ function formatCode(code){
   return code.slice(0, 5) + '-' + code.slice(5);
 }
 
+// A time in whole milliseconds, or `none` if there is no time.
+function stampOf(v, none){
+  return v != null && Number.isFinite(+v) ? Math.round(+v) : none;
+}
+
 // A card in synced form: no local id and every field normalised, so two
-// devices holding the same card produce identical JSON.
+// devices holding the same card produce identical JSON. Besides its last
+// edit, a card dates two parts of itself (see mergeEntries): `resetAt`, its
+// last reset to box 1 or move in the word list, and `transAt`, its last
+// translation edit. Neither is later than `changedAt`. Cards from before
+// they existed take `changedAt` for both, which merges them as before. A
+// card that came back after being deleted also keeps `deletedAt`, the time
+// of the deletion, which is always earlier than its edit.
 function syncCard(c){
   const box = Math.round(+c.box);
-  return {
+  const changedAt = stampOf(c.changedAt, 0);
+  const part = v => Math.min(stampOf(v, changedAt), changedAt);
+  const out = {
     deck: deckIdOr(c.deck),
     word: String(c.word).trim().normalize('NFC'),
     translation: String(c.translation).trim().normalize('NFC'),
     box: Number.isFinite(box) ? Math.min(Math.max(box, 1), 5) : 1,
     seen: !!c.seen,
     due: Number.isFinite(+c.due) ? +c.due : 0,
-    changedAt: Number.isFinite(+c.changedAt) ? +c.changedAt : 0
+    changedAt,
+    resetAt: part(c.resetAt),
+    transAt: part(c.transAt)
   };
+  const deletedAt = stampOf(c.deletedAt, null);
+  if(deletedAt !== null && deletedAt < changedAt) out.deletedAt = deletedAt;
+  return out;
 }
 
 // A deck from the server is untrusted: keep only well-formed entries, so a
@@ -78,7 +96,7 @@ function readDeck(d){
   });
   if(Array.isArray(d.tombstones)) d.tombstones.forEach(tb=>{
     if(tb && typeof tb.word === 'string' && normWord(tb.word) && Number.isFinite(+tb.changedAt)){
-      out.tombstones.push({deck: deckIdOr(tb.deck), word: normWord(tb.word), changedAt: +tb.changedAt, deleted: true});
+      out.tombstones.push({deck: deckIdOr(tb.deck), word: normWord(tb.word), changedAt: stampOf(tb.changedAt, 0), deleted: true});
     }
   });
   out.settings = readSettingsUnit(d.settings);
@@ -93,23 +111,75 @@ function readDeck(d){
   return out;
 }
 
-function cardSig(c){
-  return JSON.stringify([c.deck, c.word, c.translation, c.box, c.seen, c.due, c.changedAt]);
+// True if `a` holds newer progress than `b`, two copies of one card: the
+// later reset wins, so a miss is never undone by a copy from before it.
+// Since the same reset, every Good only raises the box, so the higher box
+// wins, then the later due date.
+function progressWins(a, b){
+  if(a.resetAt !== b.resetAt) return a.resetAt > b.resetAt;
+  if(a.box !== b.box) return a.box > b.box;
+  return a.due > b.due;
 }
 
-// True if entry `a` should replace entry `b` for the same word. This is a
-// strict total order, so every device merging the same data picks the same
-// winner whatever order the decks arrive in.
-function entryWins(a, b){
-  if(a.changedAt !== b.changedAt) return a.changedAt > b.changedAt;   // newest edit wins
-  if(!!a.deleted !== !!b.deleted) return !!a.deleted;                 // a deletion wins a tie
-  if(a.deleted) return false;                                         // same word, same time
-  // Ties are in practice cards from before sync (both 0), which carry no
-  // demotion history: take the higher box, then the larger translation.
-  // Plain < and > compare UTF-16 code units, never the device's locale.
-  if(a.box !== b.box) return a.box > b.box;
+// True if `a` holds the newer translation: the later edit of it wins, then
+// the larger text, then the larger spelling of the word. Plain < and >
+// compare UTF-16 code units, never the device's locale, so a tie breaks the
+// same way on every device.
+function contentWins(a, b){
+  if(a.transAt !== b.transAt) return a.transAt > b.transAt;
   if(a.translation !== b.translation) return a.translation > b.translation;
-  return cardSig(a) > cardSig(b);                                     // seen, due, word case
+  return a.word > b.word;
+}
+
+// Merges every copy of one word in one deck: cards from any number of
+// devices and the word's tombstones. A deletion wins over every copy edited
+// at or before it. The copies left are combined part by part, so a stale
+// copy can't undo another device's progress, nor a translation edit
+// another's box: progress (box, due date and seen) by progressWins, with
+// seen kept if any copy since that reset has it; the translation and word
+// by contentWins; the edit time is the latest.
+// A word can come back after a deletion: added again, restored by Undo, or
+// edited later on a device that hadn't heard of the deletion. The deletion
+// counts as a reset, so no box from before it returns: unless the word was
+// reset again since (adding it again and Undo both are), it comes back as
+// new, in box 1. It keeps the deletion's time, so copies from before the
+// deletion that turn up later still lose to it.
+// Every part is a maximum, so the order of the copies doesn't matter, and
+// merging the result again changes nothing.
+function mergeEntries(list){
+  let tomb = null, deletedAt = null;
+  list.forEach(e=>{
+    if(e.deleted && (!tomb || e.changedAt > tomb.changedAt)) tomb = e;
+    const d = e.deleted ? e.changedAt : e.deletedAt;
+    if(d !== undefined && (deletedAt === null || d > deletedAt)) deletedAt = d;
+  });
+  const alive = list.filter(e => !e.deleted && (deletedAt === null || e.changedAt > deletedAt));
+  if(!alive.length) return tomb;
+  let content = alive[0], changedAt = alive[0].changedAt;
+  alive.forEach(e=>{
+    if(contentWins(e, content)) content = e;
+    if(e.changedAt > changedAt) changedAt = e.changedAt;
+  });
+  const copies = alive.slice();
+  if(deletedAt !== null){
+    const at = Math.min(deletedAt + 1, changedAt);
+    copies.push({resetAt: at, box: 1, due: at, seen: false});
+  }
+  let progress = copies[0];
+  copies.forEach(e=>{ if(progressWins(e, progress)) progress = e; });
+  const out = {
+    deck: content.deck,
+    word: content.word,
+    translation: content.translation,
+    box: progress.box,
+    seen: copies.some(e => e.seen && e.resetAt === progress.resetAt),
+    due: progress.due,
+    changedAt,
+    resetAt: progress.resetAt,
+    transAt: content.transAt
+  };
+  if(deletedAt !== null) out.deletedAt = deletedAt;
+  return out;
 }
 
 // True if deck entry `a` should replace `b` for the same id. A combined
@@ -133,8 +203,11 @@ function deckEntryWins(a, b){
 //    still arriving from other devices, keeping their edit times, so their
 //    progress merges as usual.
 // The result is commutative and idempotent, and sorted, so equal content
-// always serialises identically. Combining makes it depend on the order of
-// merges, which the server fixes by taking one write at a time.
+// always serialises identically. Two things make it depend on the order of
+// merges, which the server fixes by taking one write at a time: combining
+// decks, and the translation of a word that came back after a deletion,
+// which can come from a copy merged in before the deletion reached it. Its
+// box, due date and seen state never depend on the order.
 function mergeDecks(a, b, now){
   const cutoff = now - TOMBSTONE_TTL;
   const deckBest = new Map();
@@ -159,14 +232,16 @@ function mergeDecks(a, b, now){
   // Each round either brings back a deck or combines two, and neither can be
   // undone within a merge, so this ends well within the cap.
   for(let round = 0; round < 500; round++){
-    best = new Map();
+    const copies = new Map();
     entries.forEach(e0=>{
       const deck = target(e0.deck);
       const e = deck === e0.deck ? e0 : Object.assign({}, e0, {deck});
       const k = cardKey(e.deck, e.word);
-      const cur = best.get(k);
-      if(!cur || entryWins(e, cur)) best.set(k, e);
+      if(copies.has(k)) copies.get(k).push(e);
+      else copies.set(k, [e]);
     });
+    best = new Map();
+    copies.forEach((list, k) => best.set(k, mergeEntries(list)));
     let changed = false;
     const newest = new Map();
     best.forEach(e=>{
@@ -331,11 +406,15 @@ function applyDeck(merged){
   applyingRemote = true;
   try{ saveCards(); saveTombstones(); saveDecks(); saveActivity(); ensureDecks(); }
   finally{ applyingRemote = false; }
-  if(gone.size){
-    queue = queue.filter(c => !gone.has(c));
-    learnList = learnList.filter(c => !gone.has(c));
-    if(current && gone.has(current)) current = null;
+  dropFromStudy(gone);
+  // Words reviewed on another device may not be due any more: they leave a
+  // review session, and the card on screen counts only if it still is due.
+  // Practice runs through words due or not, so its queue stays.
+  if(!practiceMode){
+    const now = Date.now();
+    queue = queue.filter(c => c.due <= now);
   }
+  recheckCurrent();
   if(currentDeck !== was){
     try{ localStorage.setItem(CURRENT_DECK_KEY, currentDeck); }catch(e){}
     boxFilter = null;
@@ -350,7 +429,7 @@ function applyDeck(merged){
   else if(mode === 'review' && !current){
     if(!practiceMode && queue.length === 0) buildQueue();
     renderCard(false);
-  }
+  } else if(mode !== 'review' && gone.size) renderCard(false);
   if(combined.length){
     const into = deckById(target(combined[0].id));
     if(into) showDeckNotice(t('decksCombined', {name: isolate(into.name)}));

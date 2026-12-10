@@ -97,10 +97,10 @@ const NEEDED = [
   'DAY', 'TOMBSTONE_TTL', 'DEFAULT_DECK', 'DEFAULT_DECK_NAME', 'DECK_NAME_MAX', 'THEMES',
   'AUTO_THEME', 'isThemeId', 'I18N', 'normWord', 'cardKey', 'DECK_ID_RE', 'deckIdOr',
   'cleanDeckName', 'deckNameKey', 'cleanVoice', 'readDeckEntry', 'readDeckTombstone',
-  'syncCard', 'readDeck', 'cardSig', 'entryWins', 'deckEntryWins', 'mergeDecks', 'emptyDeck',
+  'stampOf', 'syncCard', 'readDeck', 'progressWins', 'contentWins', 'mergeEntries', 'deckEntryWins', 'mergeDecks', 'emptyDeck',
   'readSettingsUnit', 'pickSettings'
 ];
-const EXPORTS = ['mergeDecks', 'readDeck', 'emptyDeck', 'normWord', 'cardKey', 'deckNameKey', 'TOMBSTONE_TTL'];
+const EXPORTS = ['mergeDecks', 'mergeEntries', 'syncCard', 'readDeck', 'emptyDeck', 'normWord', 'cardKey', 'deckNameKey', 'TOMBSTONE_TTL'];
 
 function balanced(line){
   let n = 0;
@@ -307,6 +307,87 @@ function scenarios(M){
       expect(!activeDeck(both(deleted, before), K1), 'activity from before the deletion brought the deck back');
     }],
 
+    ['A stale review never drags a box down', ()=>{
+      // A reviewed feasible from 3 to 4. B hadn't synced: it still had box 2
+      // and reviewed it to 3, later. Both since the same reset.
+      const a = data({cards: [card('default', 'feasible', 'осуществимый', 4, at(20), {resetAt: at(5), transAt: at(5)})]});
+      const b = data({cards: [card('default', 'feasible', 'осуществимый', 3, at(30), {resetAt: at(5), transAt: at(5)})]});
+      const m = both(a, b), c = findCard(m, 'default', 'feasible');
+      expect(c.box === 4, 'expected box 4, got box ' + c.box);
+      expect(c.changedAt === at(30), 'the edit time is not the latest');
+      // A miss on B afterwards is a reset, and wins.
+      const missed = data({cards: [card('default', 'feasible', 'осуществимый', 1, at(40), {resetAt: at(40), transAt: at(5)})]});
+      expect(findCard(both(m, missed), 'default', 'feasible').box === 1, 'a later miss lost to the higher box');
+    }],
+
+    ['A translation edit on a stale device keeps the progress made elsewhere', ()=>{
+      const a = data({cards: [card('default', 'feasible', 'осуществимый', 4, at(20), {resetAt: at(5), transAt: at(5)})]});
+      const b = data({cards: [card('default', 'feasible', 'выполнимый', 3, at(30), {resetAt: at(5), transAt: at(30)})]});
+      const c = findCard(both(a, b), 'default', 'feasible');
+      expect(c.box === 4 && c.translation === 'выполнимый',
+             'expected box 4 with the new translation, got box ' + c.box + ', "' + c.translation + '"');
+      // And the other way round: a newer box doesn't bring back an old translation.
+      const later = data({cards: [card('default', 'feasible', 'осуществимый', 5, at(50), {resetAt: at(5), transAt: at(5)})]});
+      const d = findCard(both(both(a, b), later), 'default', 'feasible');
+      expect(d.box === 5 && d.translation === 'выполнимый', 'got box ' + d.box + ', "' + d.translation + '"');
+    }],
+
+    ['A miss beats any box from before it, however new the other edit', ()=>{
+      // A missed the word at minute 40, then got it right at 60 (box 2). B,
+      // which never saw the miss, reviewed it up to box 5 at minute 70.
+      const a = data({cards: [card('default', 'thrive', 'процветать', 2, at(60), {resetAt: at(40), transAt: at(5)})]});
+      const b = data({cards: [card('default', 'thrive', 'процветать', 5, at(70), {resetAt: at(10), transAt: at(5)})]});
+      const c = findCard(both(a, b), 'default', 'thrive');
+      expect(c.box === 2, 'expected box 2 (the miss, then one Good), got box ' + c.box);
+      // A move in the word list is a reset too: moving a word down sticks.
+      const moved = data({cards: [card('default', 'thrive', 'процветать', 3, at(80), {resetAt: at(80), transAt: at(5)})]});
+      expect(findCard(both(both(a, b), moved), 'default', 'thrive').box === 3, 'a move in the word list did not stick');
+    }],
+
+    ['Ties break the same way in any order', ()=>{
+      const {mergeEntries, syncCard} = M;
+      const copy = (box, due, seen, translation, word = 'abundant') =>
+        syncCard({deck: 'default', word, translation, box, seen, due, changedAt: at(30), resetAt: at(10), transAt: at(10)});
+      const copies = [copy(3, at(100), false, 'обильный'), copy(3, at(200), false, 'обильный'), copy(3, at(100), true, 'изобильный'),
+                      copy(2, at(300), true, 'обильный', 'Abundant')];
+      const orders = [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]].map(o => J(mergeEntries(o.map(i => copies[i]))));
+      expect(new Set(orders).size === 1, 'the order of the copies changed the result: ' + orders.join(' | '));
+      const m = JSON.parse(orders[0]);
+      expect(m.box === 3 && m.due === at(200), 'expected box 3, due at the later date');
+      expect(m.seen === true, 'seen was lost');
+      expect(m.translation === 'обильный' && m.word === 'abundant', 'expected the larger translation and spelling, got "'
+             + m.translation + '", "' + m.word + '"');
+    }],
+
+    ['Cards from before reset times merge as they did: newest edit wins', ()=>{
+      const a = data({cards: [card('default', 'viable', 'one', 5, at(10))]});
+      const b = data({cards: [card('default', 'viable', 'two', 2, at(20))]});
+      const c = findCard(both(a, b), 'default', 'viable');
+      expect(c.box === 2 && c.translation === 'two', 'expected the newer card whole, got box ' + c.box + ', "' + c.translation + '"');
+      expect(c.resetAt === at(20) && c.transAt === at(20), 'missing times did not default to the edit time');
+    }],
+
+    ['A word that comes back after a deletion comes back new, whatever the order', ()=>{
+      // X deleted the word at minute 50. Y, which hadn't synced, reviewed it
+      // to box 4 at minute 60. Z still has its copy from before, in box 5.
+      const x = data({tombstones: [tomb('default', 'notion', at(50))]});
+      const y = data({cards: [card('default', 'notion', 'понятие', 4, at(60), {resetAt: at(5), transAt: at(5)})]});
+      const z = data({cards: [card('default', 'notion', 'понятие', 5, at(40), {resetAt: at(5), transAt: at(5)})]});
+      const results = [both(both(x, y), z), both(both(x, z), y), both(both(y, z), x)].map(m => findCard(m, 'default', 'notion'));
+      results.forEach(c => expect(c, 'the word did not come back'));
+      const shape = c => J([c.box, c.due, c.seen, c.resetAt, c.changedAt, c.deletedAt]);
+      expect(new Set(results.map(shape)).size === 1, 'the order of the syncs changed it: ' + results.map(shape).join(' | '));
+      const c = results[0];
+      expect(c.box === 1 && !c.seen && c.due <= at(51), 'expected new, in box 1 and due, got ' + J(c));
+      // A copy from before the deletion that turns up later loses to it.
+      const m = both(both(x, y), z);
+      expect(J(both(m, z)) === J(m) && J(both(m, data({cards: [card('default', 'notion', 'другое', 3, at(45))]}))) === J(m),
+             'a copy from before the deletion changed the word');
+      // Adding it again, or Undo, is a reset after the deletion: its box stays.
+      const undone = data({cards: [card('default', 'notion', 'понятие', 3, at(55), {resetAt: at(55), transAt: at(5)})]});
+      expect(findCard(both(x, undone), 'default', 'notion').box === 3, 'an undone deletion lost its box');
+    }],
+
     ['Old-format data merges into the default deck', ()=>{
       // Format 1: written before decks existed. No format, no decks, and cards,
       // tombstones and review counts carry no deck.
@@ -362,9 +443,10 @@ const VOICES = ['en-US', 'de-DE', 'zh-CN', 'ar-SA'];
 const INTERVAL_DAYS = {1: 1, 2: 2, 3: 4, 4: 7, 5: 14};
 
 function fuzz(M, seed, histories, steps){
-  const {mergeDecks, readDeck, emptyDeck, normWord, cardKey, deckNameKey} = M;
-  const stats = {histories: 0, edits: 0, syncs: 0, checks: {commutativity: 0, idempotency: 0, absorption: 0, invariants: 0, convergence: 0}};
-  const failures = {commutativity: [], idempotency: [], absorption: [], invariants: [], convergence: []};
+  const {mergeDecks, mergeEntries, syncCard, readDeck, emptyDeck, normWord, cardKey, deckNameKey} = M;
+  const stats = {histories: 0, edits: 0, syncs: 0,
+                 checks: {commutativity: 0, ties: 0, idempotency: 0, absorption: 0, invariants: 0, convergence: 0}};
+  const failures = {commutativity: [], ties: [], idempotency: [], absorption: [], invariants: [], convergence: []};
   const note = (prop, seedUsed, step, msg) => { if(failures[prop].length < 5) failures[prop].push('seed ' + seedUsed + ', step ' + step + ': ' + msg); };
 
   for(let h = 0; h < histories; h++){
@@ -378,7 +460,7 @@ function fuzz(M, seed, histories, steps){
     const fresh = () => ({format: 2, decks: [deck('default', 'IELTS')], deckTombstones: [], cards: [],
                           tombstones: [], activity: {}, settings: null});
     let server = mergeDecks(readDeck(fresh()), emptyDeck(), t);
-    const devs = [0, 1, 2].map(i => ({id: 'dev' + i, d: fresh(), lastDeleted: null, lastDeletedDeck: null}));
+    const devs = [0, 1, 2].map(i => ({id: 'dev' + i, d: fresh(), lastDeleted: null, lastDeletedDeck: null, backup: null}));
 
     // The same steps as the app's own actions, on the device's local data.
     const day = () => new Date(t).toISOString().slice(0, 10);
@@ -399,33 +481,70 @@ function fuzz(M, seed, histories, steps){
     };
     const local = dev => mergeDecks(readDeck(dev.d), emptyDeck(), t);
 
+    // Cards are stamped as the app stamps them (touch and addedStamp):
+    // every edit dates the card, a reset to box 1 or a move also dates its
+    // progress, and a new translation its translation.
     const ops = {
       add(dev){
         const d = dev.d, dk = pick(d.decks), word = pick(WORDS), tr = pick(TRANSLATIONS);
         const k = cardKey(dk.id, word);
         const have = d.cards.find(c => cardKey(c.deck, c.word) === k);
         if(have){
-          if(normWord(have.translation) !== normWord(tr)){ have.translation = tr; have.changedAt = t; }
+          if(normWord(have.translation) !== normWord(tr)){ have.translation = tr; have.changedAt = have.transAt = t; }
         } else {
           const i = d.tombstones.findIndex(x => cardKey(x.deck, x.word) === k);
-          let changedAt = 0;
-          if(i !== -1){ d.tombstones.splice(i, 1); changedAt = t; }
-          d.cards.push({deck: dk.id, word: word.trim().normalize('NFC'), translation: tr, box: 1, seen: false, due: t, changedAt});
+          let at = 0;
+          if(i !== -1){ d.tombstones.splice(i, 1); at = t; }
+          d.cards.push({deck: dk.id, word: word.trim().normalize('NFC'), translation: tr, box: 1, seen: false, due: t,
+                        changedAt: at, resetAt: at, transAt: at});
           dk.activeAt = t;
         }
       },
+      // Review or Quiz: Good moves a word up only if it is due; Again is a
+      // reset to box 1. Neither marks the word seen.
       rate(dev){
         const c = pick(dev.d.cards); if(!c) return;
-        if(rnd() < 0.6){ c.box = Math.min(c.box + 1, 5); c.due = t + INTERVAL_DAYS[c.box] * 86400000; }
-        else { c.box = 1; c.due = t; }
-        c.seen = true;
-        c.changedAt = t;
+        if(rnd() < 0.6){
+          if(c.due <= t){ c.box = Math.min(c.box + 1, 5); c.due = t + INTERVAL_DAYS[c.box] * 86400000; c.changedAt = t; }
+        } else { c.box = 1; c.due = t; c.changedAt = c.resetAt = t; }
         const a = dev.d.activity[day()] || (dev.d.activity[day()] = {});
         a[dev.id + ':' + c.deck] = (a[dev.id + ':' + c.deck] || 0) + 1;
       },
+      // Learn: "I know it" is for new words, and never lowers a box; "Still
+      // learning" is a reset to box 1.
+      learn(dev){
+        const c = pick(dev.d.cards); if(!c) return;
+        if(rnd() < 0.5){
+          if(c.seen) return;
+          c.seen = true;
+          if(c.box < 3){ c.box = 3; c.due = t + INTERVAL_DAYS[3] * 86400000; }
+          c.changedAt = t;
+        } else { c.seen = true; c.box = 1; c.due = t; c.changedAt = c.resetAt = t; }
+      },
       move(dev){
         const c = pick(dev.d.cards); if(!c) return;
-        c.box = 1 + int(5); c.due = t; c.changedAt = t;
+        c.box = 1 + int(5); c.due = t; c.changedAt = c.resetAt = t;
+      },
+      // A backup is a copy of the cards as they are now; importing it later
+      // merges each card in as the app does: a word still here through
+      // mergeEntries, a word deleted here as a deliberate re-add.
+      backup(dev){
+        dev.backup = JSON.parse(J(dev.d.cards));
+      },
+      importBackup(dev){
+        if(!dev.backup) return;
+        const d = dev.d;
+        dev.backup.forEach(b=>{
+          const dk = d.decks.find(x => x.id === b.deck);
+          if(!dk) return;                     // the app would recreate the deck; not modelled
+          const k = cardKey(b.deck, b.word);
+          const have = d.cards.find(c => cardKey(c.deck, c.word) === k);
+          if(have){ Object.assign(have, mergeEntries([syncCard(have), syncCard(b)])); return; }
+          const c = syncCard(b), i = d.tombstones.findIndex(x => cardKey(x.deck, x.word) === k);
+          if(i !== -1){ d.tombstones.splice(i, 1); c.changedAt = c.resetAt = c.transAt = t; }
+          d.cards.push(c);
+          dk.activeAt = t;
+        });
       },
       deleteWord(dev){
         const c = pick(dev.d.cards); if(!c) return;
@@ -433,8 +552,9 @@ function fuzz(M, seed, histories, steps){
         tombstone(dev.d, c.deck, c.word);
         dev.lastDeleted = [c]; dev.lastDeletedDeck = null;
       },
-      // As undoDelete: the deck and cards come back as a fresh edit, with no
-      // further checks.
+      // As undoDelete: the deck and cards come back as a fresh edit and a
+      // reset to the boxes they had. A word added again meanwhile gives way to
+      // the one deleted, whose translation is then dated too.
       undo(dev){
         if(!dev.lastDeleted) return;
         const d = dev.d, dk = dev.lastDeletedDeck;
@@ -444,7 +564,10 @@ function fuzz(M, seed, histories, steps){
         }
         const ks = new Set(dev.lastDeleted.map(c => cardKey(c.deck, c.word)));
         d.tombstones = d.tombstones.filter(x => !ks.has(cardKey(x.deck, x.word)));
-        dev.lastDeleted.forEach(c => d.cards.push(Object.assign({}, c, {changedAt: t})));
+        const readded = new Set(d.cards.filter(c => ks.has(cardKey(c.deck, c.word))).map(c => cardKey(c.deck, c.word)));
+        d.cards = d.cards.filter(c => !readded.has(cardKey(c.deck, c.word)));
+        dev.lastDeleted.forEach(c => d.cards.push(Object.assign({}, c, {changedAt: t, resetAt: t},
+                                                                readded.has(cardKey(c.deck, c.word)) ? {transAt: t} : {})));
       },
       createDeck(dev){
         const name = pick(DECK_NAMES);
@@ -474,16 +597,25 @@ function fuzz(M, seed, histories, steps){
         dev.lastDeleted = mine; dev.lastDeletedDeck = dk;
       }
     };
-    const weights = [['add', 6], ['rate', 4], ['move', 1], ['deleteWord', 2], ['undo', 1], ['createDeck', 2],
-                     ['renameDeck', 1], ['setVoice', 1], ['deleteDeck', 1], ['sync', 4]];
+    const weights = [['add', 6], ['rate', 4], ['learn', 2], ['move', 1], ['deleteWord', 2], ['undo', 1],
+                     ['backup', 1], ['importBackup', 1], ['createDeck', 2], ['renameDeck', 1], ['setVoice', 1],
+                     ['deleteDeck', 1], ['sync', 4]];
     const total = weights.reduce((s, w) => s + w[1], 0);
     const chooseOp = () => { let r = rnd() * total; for(const [n, w] of weights){ if((r -= w) < 0) return n; } return 'add'; };
 
+    // The same data in another order: each list shuffled, as another device
+    // might hold it.
+    const shuffled = d => {
+      const mix = list => { const a = list.slice(); for(let i = a.length - 1; i > 0; i--){ const j = int(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+      return Object.assign({}, d, {decks: mix(d.decks), deckTombstones: mix(d.deckTombstones), cards: mix(d.cards), tombstones: mix(d.tombstones)});
+    };
     // Checks the merge laws on two data sets at the current time.
     const check = (x, y, step) => {
       const m = mergeDecks(x, y, t);
       stats.checks.commutativity++;
       if(J(m) !== J(mergeDecks(y, x, t))) note('commutativity', hs, step, 'merge(x, y) ≠ merge(y, x)');
+      stats.checks.ties++;
+      if(J(m) !== J(mergeDecks(shuffled(x), shuffled(y), t))) note('ties', hs, step, 'the same data in another order merged differently');
       stats.checks.idempotency++;
       if(J(mergeDecks(m, m, t)) !== J(m)) note('idempotency', hs, step, 'merge(m, m) ≠ m');
       else if(J(mergeDecks(x, x, t)) !== J(mergeDecks(x, emptyDeck(), t))) note('idempotency', hs, step, 'merge(x, x) ≠ merge(x, empty)');
@@ -534,8 +666,8 @@ function fuzz(M, seed, histories, steps){
       const dev = pick(devs);
       const op = chooseOp();
       // Undo is offered only for the device's latest deletion, so any other
-      // edit (but not a sync in between) takes it away.
-      if(op !== 'sync' && op !== 'undo'){ dev.lastDeleted = null; dev.lastDeletedDeck = null; }
+      // edit (but not a sync, or adding words, in between) takes it away.
+      if(op !== 'sync' && op !== 'undo' && op !== 'add'){ dev.lastDeleted = null; dev.lastDeletedDeck = null; }
       if(op === 'sync') sync(dev, step);
       else { ops[op](dev); stats.edits++; }
       if(op === 'undo'){ dev.lastDeleted = null; dev.lastDeletedDeck = null; }
@@ -616,6 +748,7 @@ async function run(){
     const ms = Math.round(performance.now() - started);
     const labels = {
       commutativity: 'Commutativity: merge(x, y) = merge(y, x)',
+      ties: 'Tie-breaks: the same data in any order merges the same, so every device breaks ties alike',
       idempotency: 'Idempotency: merging data with itself changes nothing',
       absorption: 'Absorption: merging in something already merged changes nothing',
       invariants: 'Invariants: no card in an inactive deck, no duplicate words or deck names, aliases point down',

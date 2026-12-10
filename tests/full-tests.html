@@ -719,11 +719,24 @@ async function importNow(a, data, label, want){
   }, want);
 }
 
-test('Backup', 'Export, keep studying, import the older backup: no box goes down, nothing doubles', async () => {
+test('Backup', 'Export, keep studying (Good and Again), import the older backup: nothing changes, nothing doubles', async () => {
   const a = await setup();
   const data = await exportNow(a);
-  for(let i = 0; i < 6 && a.v('!!current'); i++) await answer(a, true);
+  for(let i = 0; i < 8 && a.v('!!current'); i++) await answer(a, i % 2 === 0);
   await importNow(a, data, 'imports the older backup', {});
+});
+
+test('Backup', 'An older backup can\'t undo an Again, nor a move down in the word list', async () => {
+  const a = await setup();
+  const data = await exportNow(a);
+  const missed = await answer(a, false);
+  await step(a, 'opens the word list', () => a.click('toggleAdd'));
+  const r = [...a.d.querySelectorAll('#wordList .word-row')].find(r => r.querySelector('.w').textContent === 'viable');
+  await step(a, 'box menu: "viable" from box 5 to box 2', () => {
+    const s = r.querySelector('.box-select'); s.value = '2'; s.dispatchEvent(new a.w.Event('change'));
+  }, {[k('viable')]: {kind: 'move', box: 2}});
+  await importNow(a, data, 'imports the older backup', {});
+  return '"' + missed.word + '" stayed in Box 1 and "viable" in Box 2';
 });
 
 test('Backup', 'Export, delete everything, import: every word back as it was', async () => {

@@ -44,11 +44,11 @@ Answer **Good** and the word moves up a box, so you see it less often. Answer **
 
 **Progress**
 - Day streak, reviews today / this week / all time, and mastered-word count
-- Export your deck and progress to a file, import it back on another device, or share decks with friends
+- Export your deck and progress to a file, import it back on another device, or share decks with friends; an import merges the way sync does, so an older backup never undoes newer progress
 
 **Sync**
 - Optional sync between your phone and computer with a sync code — no account
-- Changes merge card by card, so studying on two devices doesn't overwrite either
+- Changes merge card by card, so studying on two devices doesn't overwrite either. Within a card, the box and the translation merge separately: a miss (Again) or a move in the word list always counts, a review on a device that hadn't synced yet never pulls a word back down, and editing a translation on one device keeps the progress made on another
 - Decks sync too, and renames sync as renames; if two devices each made a deck with the same name before syncing, the two are combined into one
 - When a device joins, choose to combine its words with the synced deck or replace them (a backup file is downloaded first), and whether to use the same theme and settings everywhere
 
@@ -66,7 +66,7 @@ The site uses [GoatCounter](https://www.goatcounter.com) for anonymous visit cou
 
 ## Running it yourself
 
-The app is `index.html`, [`styles.css`](styles.css) and the scripts in [`js/`](js/), loaded in a fixed order by plain `<script>` tags — no build step, no dependencies. Fork this repo and enable GitHub Pages to host your own copy. To run it locally, serve the repo folder over http, for example with `python3 -m http.server` in the repo root, and open `http://localhost:8000`; opening `index.html` straight from disk works too, but the test pages, [`tests/merge-tests.html`](tests/merge-tests.html) for sync merging and [`tests/practice-tests.html`](tests/practice-tests.html) for practice and review, need http.
+The app is `index.html`, [`styles.css`](styles.css) and the scripts in [`js/`](js/), loaded in a fixed order by plain `<script>` tags — no build step, no dependencies. Fork this repo and enable GitHub Pages to host your own copy. To run it locally, serve the repo folder over http, for example with `python3 -m http.server` in the repo root, and open `http://localhost:8000`; opening `index.html` straight from disk works too, but the test pages, [`tests/merge-tests.html`](tests/merge-tests.html) for sync merging, [`tests/practice-tests.html`](tests/practice-tests.html) for practice and review, and [`tests/full-tests.html`](tests/full-tests.html) for every study mode, deleting, backups and sync end to end, need http.
 
 Every stylesheet and script link in `index.html` carries a stamp, such as `js/sync.js?v=9d4135d2`, taken from the file's contents, so a phone never pairs a new page with a stale cached file. After changing any CSS or JS file, run [`scripts/stamp.sh`](scripts/stamp.sh) to update the stamps; a GitHub Action runs `scripts/stamp.sh --check` on every push and fails if one is out of date.
 

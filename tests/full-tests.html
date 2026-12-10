@@ -1,0 +1,912 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vocab Box full tests</title>
+<style>
+  :root{
+    --bg:#F6F7F9; --panel:#FFFFFF; --ink:#1F262D; --soft:#56616B; --line:#D9DEE3;
+    --pass:#2D6A4F; --pass-bg:#E3F1E8; --fail:#9A2D2D; --fail-bg:#F6E1E1;
+    --accent:#2C6188;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#182027; --panel:#202A32; --ink:#EFEAD9; --soft:#A3AEB8; --line:#33414D;
+      --pass:#8FD3AE; --pass-bg:#1E3A2D; --fail:#F2A7A7; --fail-bg:#4A2626;
+      --accent:#7FB4DA;
+    }
+  }
+  *{ box-sizing:border-box; }
+  body{
+    margin:0; padding:24px 16px 48px; background:var(--bg); color:var(--ink);
+    font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main{ max-width:820px; margin:0 auto; }
+  h1{ font-size:22px; margin:0 0 4px; }
+  h2{ font-size:15px; margin:18px 0 6px; }
+  p{ margin:0 0 10px; color:var(--soft); }
+  code{ font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px; }
+  button{
+    padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:var(--bg);
+    font:inherit; font-weight:600; cursor:pointer; margin:8px 0 16px;
+  }
+  button:disabled{ opacity:.5; cursor:default; }
+  #summary{ font-size:16px; font-weight:600; margin:0 0 8px; color:var(--ink); }
+  #summary.pass{ color:var(--pass); }
+  #summary.fail{ color:var(--fail); }
+  ul{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+  li{
+    background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px;
+    display:grid; grid-template-columns:auto 1fr; gap:2px 10px; align-items:baseline;
+  }
+  .badge{ font-size:11px; font-weight:700; letter-spacing:.5px; padding:2px 7px; border-radius:4px; }
+  .badge.pass{ background:var(--pass-bg); color:var(--pass); }
+  .badge.fail{ background:var(--fail-bg); color:var(--fail); }
+  .name{ font-weight:600; }
+  .detail{ grid-column:2; color:var(--soft); font-size:12.5px; white-space:pre-wrap; word-break:break-word; }
+  /* The app runs here out of sight, at phone width. */
+  iframe{ position:absolute; left:-10000px; top:0; width:375px; height:812px; border:0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Vocab Box full tests</h1>
+  <p>Each test runs the real app in a hidden frame and taps its buttons the way a person would: Review,
+    box practice, Practice anyway, Learn (cards and list), Quiz, Match, typing and reverse direction,
+    the word list's box menu, deleting and Undo, switching decks, export and import, and sync between two
+    devices through a fake server. After every action it reads every card's box, due date, seen flag and
+    edit time, and fails on any change the rules below don't allow.</p>
+  <p><b>The rules.</b> Review, due word: Good moves it up exactly one box and sets the next due date;
+    Again sends it to Box 1, due now. A word not due yet: Good changes nothing; Again sends it to Box 1,
+    due now. Learn "I know it" is only for new words and puts them in Box 3, never moving a seen word and
+    never moving a word down. Learn "Still learning": Box 1, due now. Quiz: right is Good, wrong is Again.
+    Match changes nothing. A word moves down only to Box 1, except through the word list's box menu.
+    Delete in a box deletes only that box; with no box open, the whole current deck; Undo restores exactly
+    what was deleted. Sync never brings back an older box from another device.</p>
+  <p>Each frame gets its own in-memory storage and a fake sync server, so nothing in this browser's saved
+    words or real sync is touched. Open this page over http(s), for example with
+    <code>python3 -m http.server</code> in the repo root.</p>
+  <button id="run">Run tests</button>
+  <div id="summary">Not run yet.</div>
+  <ul id="tests"></ul>
+</main>
+
+<script>
+'use strict';
+
+/* ---------- Running the app in a frame ---------- */
+
+let app = null;
+async function loadApp(){
+  const get = async path => {
+    const res = await fetch(path, {cache: 'no-store'});
+    if(!res.ok) throw new Error('Could not load ' + path + ' (HTTP ' + res.status + ')');
+    return res.text();
+  };
+  const doc = new DOMParser().parseFromString(await get('../index.html'), 'text/html');
+  const files = [...doc.querySelectorAll('script[src]')].map(s => s.getAttribute('src'))
+    .filter(src => !/^([a-z]+:)?\/\//i.test(src)).map(src => src.split('?')[0]);
+  doc.querySelectorAll('script').forEach(s => s.remove());
+  const scripts = await Promise.all(files.map(f => get('../' + f)));
+  const head = [...doc.head.querySelectorAll('meta')].map(m => m.outerHTML).join('');
+  return {head, body: doc.body.innerHTML, scripts};
+}
+
+// A fake sync server shared by every frame of one test. It answers get_deck
+// and put_deck the way supabase/schema.sql does, version check included.
+function makeServer(){
+  const s = {rows: new Map(), offline: new Set()};
+  const clone = x => x == null ? x : JSON.parse(JSON.stringify(x));
+  s.handle = (tag, url, init) => {
+    if(s.offline.has(tag)) return Promise.reject(new TypeError('Failed to fetch'));
+    const fn = String(url).split('/rpc/')[1];
+    const body = JSON.parse(init.body);
+    const r = s.rows.get(body.code);
+    let out;
+    if(fn === 'get_deck'){
+      out = r ? {status: 'ok', version: r.version, deck: clone(r.deck)} : {status: 'empty', version: 0, deck: null};
+    } else if(fn === 'put_deck'){
+      if(!r){
+        if((body.expected_version || 0) !== 0) out = {status: 'conflict', version: 0, deck: null};
+        else { s.rows.set(body.code, {version: 1, deck: clone(body.deck)}); out = {status: 'ok', version: 1}; }
+      } else if(r.version !== body.expected_version){
+        out = {status: 'conflict', version: r.version, deck: clone(r.deck)};
+      } else {
+        r.version++; r.deck = clone(body.deck); out = {status: 'ok', version: r.version};
+      }
+    } else {
+      return Promise.resolve(new Response('{}', {status: 404}));
+    }
+    return Promise.resolve(new Response(JSON.stringify(out), {status: 200, headers: {'Content-Type': 'application/json'}}));
+  };
+  return s;
+}
+window.__server = null;
+
+// A fresh app with empty in-memory storage. Its network goes to the fake
+// server under `tag`. With `manual`, sync runs only when a test calls it:
+// the 3-second debounce and the retry back-off never fire on their own.
+function startApp({tag = 'A', manual = false} = {}){
+  return new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    const shim = 'const mem = new Map();' +
+      'Object.defineProperty(window, "localStorage", {configurable: true, value: {' +
+      ' getItem: k => mem.has(k) ? mem.get(k) : null, setItem: (k, v) => { mem.set(k, String(v)); },' +
+      ' removeItem: k => { mem.delete(k); }, clear: () => mem.clear(),' +
+      ' key: i => [...mem.keys()][i] ?? null, get length(){ return mem.size; } }});' +
+      'window.onerror = (m) => { (window.__errors = window.__errors || []).push(String(m)); };' +
+      'window.__confirms = []; window.confirm = m => { window.__confirms.push(String(m)); return true; };' +
+      'window.fetch = (u, i) => parent.__server ? parent.__server.handle(' + JSON.stringify(tag) + ', u, i) : Promise.reject(new TypeError("offline"));' +
+      (manual ? 'const _st = window.setTimeout; window.setTimeout = (f, ms, ...r) => (ms >= 3000 ? 0 : _st(f, ms, ...r));' : '');
+    frame.srcdoc = '<!doctype html><html><head>' + app.head + '<link rel="stylesheet" href="../styles.css">' +
+      '<script>' + shim + '<\/script></head><body>' + app.body +
+      app.scripts.map(s => '<script>' + s + '<\/script>').join('') + '</body></html>';
+    frame.onload = () => resolve(driver(frame, tag));
+    document.body.append(frame);
+  });
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+class Fail extends Error {}
+function expect(cond, msg){ if(!cond) throw new Fail(msg); }
+const DAY = 86400000;
+const INTERVAL = {1:1, 2:2, 3:4, 4:7, 5:14};
+
+function driver(frame, tag){
+  const w = frame.contentWindow, d = w.document;
+  const v = expr => w.eval(expr);
+  const el = id => d.getElementById(id);
+  const click = id => { const e = el(id); expect(e, tag + ': #' + id + ' is not on screen'); e.click(); };
+  const settle = () => sleep(220);
+  return {tag, frame, w, d, v, el, click, settle};
+}
+
+/* ---------- Card state ---------- */
+
+// Every card in every deck, keyed by deck and word.
+function state(a){
+  return JSON.parse(a.v(`JSON.stringify(cards.map(c => ({id: c.id, deck: c.deck, word: c.word, translation: c.translation,
+    box: c.box, due: c.due, seen: !!c.seen, changedAt: c.changedAt || 0})))`));
+}
+const keyOf = c => c.deck + '|' + c.word.trim().toLowerCase();
+function byKey(list){
+  const m = new Map();
+  list.forEach(c => m.set(keyOf(c), c));
+  return m;
+}
+function when(t){
+  const s = Math.round((t - Date.now()) / 1000);
+  if(Math.abs(s) < 60) return 'now';
+  const days = s / 86400;
+  return (days > 0 ? '+' : '') + (Math.abs(days) >= 1 ? days.toFixed(1) + 'd' : Math.round(s / 60) + 'min');
+}
+const show = c => c ? 'box ' + c.box + ', due ' + when(c.due) + ', ' + (c.seen ? 'seen' : 'new') : 'gone';
+const near = (x, lo, hi) => x >= lo - 5 && x <= hi + 5;
+
+const WANT_TEXT = {
+  same: 'no change', up: 'up exactly one box with its next due date', again: 'Box 1, due now',
+  still: 'Box 1, due now, seen', known: 'Box 3 (never down), seen', gone: 'deleted'
+};
+
+// Compares every card before and after one action. `want` names the cards
+// allowed to change and how; every other card must come out exactly as it
+// went in. Returns a list of problems.
+function compare(label, before, after, want, t0, t1){
+  const problems = [];
+  const B = byKey(before), A = byKey(after);
+  if(A.size !== after.length) problems.push('a word is in one deck twice: ' +
+    after.map(keyOf).filter((k, i, all) => all.indexOf(k) !== i).map(k => '"' + k.split('|')[1] + '"').join(', '));
+  after.forEach(c => {
+    if(!(Number.isInteger(c.box) && c.box >= 1 && c.box <= 5)) problems.push('"' + c.word + '" has box ' + c.box);
+    if(!Number.isFinite(c.due)) problems.push('"' + c.word + '" has due ' + c.due);
+  });
+  B.forEach((b, k) => {
+    const a = A.get(k), spec = want[k] || want[b.word] || {kind: 'same'};
+    const word = '"' + b.word + '"' + (b.deck !== 'default' ? ' (other deck)' : '');
+    const bad = why => problems.push(word + ': was ' + show(b) + ', now ' + show(a) +
+      (a && a.changedAt !== b.changedAt ? ' (edit stamped)' : '') + '; want ' + (spec.text || WANT_TEXT[spec.kind] || spec.kind) +
+      (why ? ' (' + why + ')' : ''));
+    if(spec.kind === 'any') return;
+    if(spec.kind === 'gone'){ if(a) bad(); return; }
+    if(!a){ bad('the card disappeared'); return; }
+    if(a.box < b.box && a.box !== 1 && spec.kind !== 'move') problems.push(word + ' moved DOWN from box ' + b.box + ' to box ' + a.box);
+    switch(spec.kind){
+      case 'same':
+        if(a.box !== b.box || a.due !== b.due || a.seen !== b.seen || a.changedAt !== b.changedAt ||
+           a.translation !== b.translation || a.id !== b.id) bad();
+        break;
+      case 'up': {
+        const box = Math.min(b.box + 1, 5), i = INTERVAL[box] * DAY;
+        if(a.box !== box || !near(a.due, t0 + i, t1 + i) || !near(a.changedAt, t0, t1) || a.seen !== b.seen) bad();
+        break;
+      }
+      case 'again':
+        if(a.box !== 1 || !near(a.due, t0, t1) || !near(a.changedAt, t0, t1)) bad();
+        break;
+      case 'still':
+        if(a.box !== 1 || !near(a.due, t0, t1) || !a.seen || !near(a.changedAt, t0, t1)) bad();
+        break;
+      case 'known': {
+        const box = Math.max(b.box, 3);
+        if(a.box !== box || !a.seen) bad();
+        else if(box !== b.box && !near(a.due, t0 + 4 * DAY, t1 + 4 * DAY)) bad('due date');
+        break;
+      }
+      case 'move':
+        if(a.box !== spec.box || !near(a.due, t0, t1)) bad();
+        break;
+      case 'restored': {
+        const s = spec.snap;
+        if(a.box !== s.box || a.due !== s.due || a.seen !== s.seen || a.translation !== s.translation) bad();
+        break;
+      }
+      case 'synced':
+        // Takes on another device's card: its box and translation as given.
+        if(a.box !== spec.box || (spec.translation && a.translation !== spec.translation)) bad();
+        break;
+      default: problems.push('unknown rule ' + spec.kind);
+    }
+  });
+  A.forEach((a, k) => {
+    if(B.has(k)) return;
+    const spec = want[k] || want[a.word];
+    if(!spec || spec.kind !== 'added') problems.push('"' + a.word + '" appeared: ' + show(a));
+    else if(spec.check){ const p = spec.check(a); if(p) problems.push('"' + a.word + '" ' + p); }
+  });
+  return problems.map(p => label + ': ' + p);
+}
+
+// Runs one action and checks every card. `want` may be a function, called
+// before the action, that returns the rules (so it can read the card on screen).
+async function step(a, label, fn, want = {}){
+  const rules = typeof want === 'function' ? want() : want;
+  const before = state(a), t0 = Date.now();
+  await fn();
+  const t1 = Date.now(), after = state(a);
+  const problems = compare(a.tag + ' ' + label, before, after, rules, t0, t1);
+  if(a.w.__errors) problems.push(a.tag + ' ' + label + ': the app threw: ' + a.w.__errors.join('; '));
+  if(problems.length) throw new Fail(problems.join('\n'));
+}
+
+/* ---------- Actions, as a person would do them ---------- */
+
+const W = {};   // word -> its key in the default deck
+function k(word, deck = 'default'){ return deck + '|' + word.toLowerCase(); }
+
+const tab = a => { const t = a.d.querySelector('#stage .card .tab'); return t ? t.textContent : null; };
+const cur = a => a.v('current ? current.word : null');
+const curCard = a => JSON.parse(a.v('JSON.stringify(current)'));
+const isDue = c => c.due <= Date.now();
+
+// The rule for answering a word: due words count; words not due yet only
+// count when missed.
+const ruleFor = (c, good) => ({kind: good ? (isDue(c) ? 'up' : 'same') : 'again'});
+
+async function goMode(a, m){
+  await step(a, 'opens ' + m, async () => { a.d.querySelector('.tab-btn[data-mode="' + m + '"]').click(); await a.settle(); });
+}
+async function reveal(a, {typed = null} = {}){
+  const inp = a.el('typeInput');
+  if(inp){
+    inp.value = typed === null ? a.v('backText(current)') : typed;
+    a.click('checkBtn');
+  } else a.el('cardBody').click();
+}
+// Answers the review card on screen with Good or Again and checks the rule
+// for it. Typing mode types the right answer unless `typed` is given.
+async function answer(a, good, opts = {}){
+  const c = curCard(a);
+  expect(c, a.tag + ': no card on screen');
+  const counts = isDue(c);
+  const t = tab(a);
+  const wantTab = counts ? /box|ящик|quti/i : /practice|тренировка|mashq/i;
+  expect(wantTab.test(t), a.tag + ': "' + c.word + '" ' + (counts ? 'is due' : 'is not due') + ' but its tab says "' + t + '"');
+  await step(a, (good ? 'Good' : 'Again') + ' on "' + c.word + '" (' + (counts ? 'due' : 'not due') + ', box ' + c.box + ')',
+    async () => { await reveal(a, opts); a.click(good ? 'btnGood' : 'btnAgain'); await a.settle(); },
+    {[k(c.word, c.deck)]: ruleFor(c, good)});
+  return c;
+}
+async function openBox(a, box){
+  await step(a, 'opens box ' + box, () => { a.d.querySelector('#drawers .drawer:nth-child(' + box + ')').click(); });
+}
+async function practiseBox(a, box){
+  await openBox(a, box);
+  await step(a, 'starts practice of box ' + box, async () => { a.click('boxPracticeBtn'); await a.settle(); });
+  expect(a.v('practiceMode'), a.tag + ': box practice did not start');
+}
+async function practiseAnyway(a){
+  await step(a, 'opens Review', async () => { a.d.querySelector('.tab-btn[data-mode="review"]').click(); await a.settle(); });
+  await step(a, 'taps Practice anyway', async () => { a.click('practiceBtn'); await a.settle(); });
+}
+// Learn, cards view: steps with the arrows to `word`.
+async function learnGoTo(a, word){
+  for(let n = 0; n < 60; n++){
+    const w = a.v('learnList[learnIdx] && learnList[learnIdx].word');
+    if(w === word) return;
+    const idx = a.v('learnIdx'), want = a.v('learnList.findIndex(c => c.word === ' + JSON.stringify(word) + ')');
+    expect(want >= 0, a.tag + ': "' + word + '" is not in the Learn list');
+    await step(a, 'steps in Learn', () => a.click(want > idx ? 'learnNext' : 'learnPrev'));
+  }
+  throw new Fail('could not reach "' + word + '" in Learn');
+}
+async function setLearnView(a, view){
+  if(a.v('settings.learnView') !== view) await step(a, 'switches Learn to ' + view, () => a.click('viewChip'));
+}
+// Simulates days passing for the given words: their due dates move back.
+function passDays(a, words, days){
+  a.v(`cards.filter(c => ${JSON.stringify(words)}.includes(c.word)).forEach(c => c.due -= ${days} * DAY); saveCards(); renderStats()`);
+}
+
+/* ---------- Fixtures ---------- */
+
+// The sample deck, then set up as listed: [box, seen, due in days]. Seen
+// words were last edited ten days ago; new words carry no edit time.
+const PLAN = {
+  abundant: [1, true, 0], deteriorate: [2, true, -1], feasible: [3, true, -1], inevitably: [4, true, -1],
+  scrutinize: [5, true, -1], ambiguous: [1, false, 0], diligent: [1, false, 0], profound: [2, true, 2],
+  reluctant: [3, true, 3], thrive: [4, true, 5], viable: [5, true, 9], coherent: [1, true, 1]
+};
+async function sampleApp(opts){
+  const a = await startApp(opts);
+  a.click('landingSample');
+  return a;
+}
+function arrange(a, plan, {rest = null} = {}){
+  a.v(`{ const plan = ${JSON.stringify(plan)}, rest = ${JSON.stringify(rest)}, now = Date.now();
+    deckCards().forEach(c => {
+      const p = plan[c.word] || rest;
+      if(!p) return;
+      c.box = p[0]; c.seen = p[1]; c.due = Math.round(now + p[2] * DAY); c.changedAt = p[1] ? now - 10 * DAY : 0;
+    });
+    saveCards(); renderStats(); setMode('review'); }`);
+}
+async function setup(plan = PLAN, opts){
+  const a = await sampleApp(opts);
+  arrange(a, plan);
+  await a.settle();
+  return a;
+}
+
+/* ---------- Tests ---------- */
+
+const TESTS = [];
+const test = (group, name, fn) => TESTS.push([group, name, fn]);
+
+/* Review */
+
+test('Review', 'Good on every due word moves it up exactly one box, boxes 1–5', async () => {
+  const a = await setup();
+  const seen = new Set();
+  for(let n = 0; a.v('!!current'); n++){
+    expect(n < 40, 'review never ended');
+    const c = await answer(a, true);
+    seen.add(c.box);
+  }
+  expect([1,2,3,4,5].every(b => seen.has(b)), 'not every box came up: ' + [...seen]);
+  return 'boxes ' + [...seen].sort().join(', ') + ' each went up one';
+});
+
+test('Review', 'Again sends a due word to Box 1, due now; it comes back and Good moves it to Box 2', async () => {
+  const a = await setup();
+  const missed = new Set();
+  for(let n = 0; a.v('!!current'); n++){
+    expect(n < 60, 'review never ended');
+    const w = cur(a);
+    const good = missed.has(w);
+    await answer(a, good);
+    if(!good) missed.add(w);
+  }
+  return missed.size + ' words missed, then promoted to box 2';
+});
+
+test('Review', 'Typing mode: right answer + Good promotes, wrong answer + Again demotes', async () => {
+  const a = await setup();
+  await step(a, 'turns typing on', () => a.click('typeChip'));
+  await answer(a, true);
+  await answer(a, false, {typed: 'zzz'});
+  await answer(a, true, {typed: 'zzz'});   // a wrong answer, but the person taps Good: it still counts as Good
+  return 'typed answers rated by the button pressed';
+});
+
+test('Review', 'Reverse direction, with and without typing: same rules', async () => {
+  const a = await setup();
+  await step(a, 'turns reverse on', () => a.click('dirChip'));
+  await answer(a, true); await answer(a, false);
+  await step(a, 'turns typing on', () => a.click('typeChip'));
+  await answer(a, true); await answer(a, false, {typed: 'zzz'});
+});
+
+/* Practice */
+
+test('Practice', 'Box practice: due words count, words not due yet only drop on Again', async () => {
+  const a = await setup();
+  await practiseBox(a, 3);                     // feasible due, reluctant not due
+  while(a.v('!!current')) await answer(a, true);
+  await practiseBox(a, 4);                     // inevitably due, thrive not due
+  const missed = new Set();
+  for(let n = 0; a.v('!!current'); n++){
+    expect(n < 10, 'practice never ended');
+    const w = cur(a);
+    await answer(a, missed.has(w));
+    missed.add(w);
+  }
+  return 'box 3: Good; box 4: Again, then Good on the way back';
+});
+
+test('Practice', 'Practice anyway: Good changes nothing, Again drops to Box 1, its return counts', async () => {
+  const a = await setup(PLAN);
+  a.v("deckCards().forEach(c => { c.due = Date.now() + 3 * DAY; }); saveCards(); setMode('review')");
+  await practiseAnyway(a);
+  let n = 0;
+  const missed = new Set();
+  while(a.v('!!current')){
+    expect(n++ < 60, 'practice never ended');
+    const w = cur(a);
+    const good = missed.has(w) || n % 4 !== 1;
+    await answer(a, good);
+    if(!good) missed.add(w);
+  }
+  return missed.size + ' missed';
+});
+
+/* Learn */
+
+test('Learn', 'Cards: "I know it" on a new word puts it in Box 3', async () => {
+  const a = await setup();
+  await goMode(a, 'learn');
+  await setLearnView(a, 'cards');
+  await learnGoTo(a, 'ambiguous');
+  await step(a, '"I know it" on new "ambiguous"', () => a.click('learnKnow'), {[k('ambiguous')]: {kind: 'known'}});
+});
+
+test('Learn', 'Cards: "Still learning" puts a new word and a seen Box 4 word in Box 1, due now', async () => {
+  const a = await setup();
+  await goMode(a, 'learn');
+  await setLearnView(a, 'cards');
+  await learnGoTo(a, 'diligent');
+  await step(a, '"Still learning" on new "diligent"', () => a.click('learnPractice'), {[k('diligent')]: {kind: 'still'}});
+  await learnGoTo(a, 'thrive');
+  await step(a, '"Still learning" on seen "thrive" (box 4)', () => a.click('learnPractice'), {[k('thrive')]: {kind: 'still'}});
+});
+
+test('Learn', 'Cards: "I know it" never moves an already-seen word', async () => {
+  const a = await setup();
+  await goMode(a, 'learn');
+  await setLearnView(a, 'cards');
+  const done = [];
+  for(const word of ['coherent', 'deteriorate', 'scrutinize', 'thrive']){
+    await learnGoTo(a, word);
+    const btn = a.el('learnKnow');
+    if(!btn || btn.disabled || btn.hidden || btn.style.display === 'none') { done.push(word + ': no button'); continue; }
+    await step(a, '"I know it" on seen "' + word + '" (box ' + a.v('learnList[learnIdx].box') + ')', () => btn.click());
+    done.push(word + ': unchanged');
+  }
+  return done.join('; ');
+});
+
+// A new word can be reviewed before it is ever seen in Learn: Review doesn't
+// mark it seen. Three Goods, with the days between, take it to Box 4.
+async function reviewNewWordToBox4(a, word){
+  a.v(`deckCards().forEach(c => { if(c.word !== ${JSON.stringify(word)}) c.due = Date.now() + 30 * DAY; }); saveCards(); setMode('review')`);
+  for(let i = 0; i < 3; i++){
+    await goMode(a, 'review');
+    expect(cur(a) === word, 'want "' + word + '" up for review, got ' + cur(a));
+    await answer(a, true);
+    passDays(a, [word], INTERVAL[i + 2] + 1);
+  }
+  const c = JSON.parse(a.v(`JSON.stringify(deckCards().find(c => c.word === ${JSON.stringify(word)}))`));
+  expect(c.box === 4, 'setup: "' + word + '" is in box ' + c.box);
+  return c;
+}
+
+test('Learn', 'Cards: "I know it" on a new word already reviewed to Box 4 never moves it down', async () => {
+  const a = await setup();
+  const c = await reviewNewWordToBox4(a, 'ambiguous');
+  await goMode(a, 'learn');
+  await setLearnView(a, 'cards');
+  await learnGoTo(a, 'ambiguous');
+  const isNew = a.d.querySelector('.learn-card .learn-new');
+  await step(a, '"I know it" on "ambiguous" (box 4, ' + (c.seen ? 'seen' : 'still marked new') + (isNew ? ', shown as New' : '') + ')',
+    () => a.click('learnKnow'), {[k('ambiguous')]: {kind: 'known'}});
+});
+
+test('Learn', 'List: "I know it" puts a new word in Box 3; seen words have no live button', async () => {
+  const a = await setup();
+  await goMode(a, 'learn');
+  await setLearnView(a, 'list');
+  const row = word => [...a.d.querySelectorAll('.learn-row')].find(r => r.querySelector('.learn-row-word span').textContent === word);
+  await step(a, 'list "I know it" on new "diligent"', () => row('diligent').querySelector('.learn-row-know').click(),
+    {[k('diligent')]: {kind: 'known'}});
+  for(const word of ['coherent', 'scrutinize', 'deteriorate']){
+    const b = row(word).querySelector('.learn-row-know');
+    await step(a, 'list "I know it" tapped on seen "' + word + '"', () => b.click());
+    expect(b.disabled, 'the button on seen "' + word + '" is live');
+  }
+});
+
+test('Learn', 'List: "I know it" on a new word already reviewed to Box 4 never moves it down', async () => {
+  const a = await setup();
+  await reviewNewWordToBox4(a, 'diligent');
+  await goMode(a, 'learn');
+  await setLearnView(a, 'list');
+  const r = [...a.d.querySelectorAll('.learn-row')].find(r => r.querySelector('.learn-row-word span').textContent === 'diligent');
+  const b = r.querySelector('.learn-row-know');
+  await step(a, 'list "I know it" on "diligent" (box 4' + (b.disabled ? ', button off' : ', button live') + ')',
+    () => b.click(), {[k('diligent')]: {kind: 'known'}});
+});
+
+/* Quiz */
+
+async function quizAnswer(a, right){
+  const c = JSON.parse(a.v('JSON.stringify(quiz.card)'));
+  const want = a.v('backText(quiz.card)');
+  const opts = [...a.d.querySelectorAll('.quiz-opt')];
+  const pick = opts.find(o => right ? o.textContent === want : o.textContent !== want);
+  await step(a, 'Quiz ' + (right ? 'right' : 'wrong') + ' on "' + c.word + '" (' + (isDue(c) ? 'due' : 'not due') + ', box ' + c.box + ')',
+    () => pick.click(), {[k(c.word)]: ruleFor(c, right)});
+  await step(a, 'Quiz next question', () => a.d.querySelector('.btn-next').click());
+  return c;
+}
+
+test('Quiz', 'Due words: right moves up one box, wrong sends to Box 1', async () => {
+  const a = await setup();
+  await goMode(a, 'quiz');
+  for(let i = 0; i < 8; i++) await quizAnswer(a, i % 3 !== 2);
+});
+
+test('Quiz', 'Nothing due: a right answer on a word not due yet changes nothing', async () => {
+  const a = await setup();
+  a.v("deckCards().forEach(c => { c.due = Date.now() + 3 * DAY; }); saveCards()");
+  await goMode(a, 'quiz');
+  const c = await quizAnswer(a, true);
+  await quizAnswer(a, false);
+  return 'first question: "' + c.word + '", box ' + c.box;
+});
+
+test('Quiz', 'Reverse direction: same rules', async () => {
+  const a = await setup();
+  await step(a, 'turns reverse on', () => a.click('dirChip'));
+  await goMode(a, 'quiz');
+  for(let i = 0; i < 4; i++) await quizAnswer(a, i !== 1);
+});
+
+/* Match */
+
+test('Match', 'A whole game, wrong picks included, changes no card', async () => {
+  const a = await setup();
+  await goMode(a, 'match');
+  await step(a, 'starts Match', () => a.click('matchStart'));
+  const tile = (side, id) => {
+    const i = a.v(`match.${side}.findIndex(x => x.id === ${JSON.stringify(id)})`);
+    return a.d.querySelectorAll('#matchGrid .match-tile')[2 * i + (side === 'left' ? 0 : 1)];
+  };
+  let pairs = 0;
+  for(let round = 0; round < 2; round++){
+    const ids = JSON.parse(a.v('JSON.stringify(match.left.map(x => x.id))'));
+    // One wrong pair first.
+    await step(a, 'Match wrong pair', async () => { tile('left', ids[0]).click(); tile('right', ids[1]).click(); await sleep(420); });
+    for(const id of ids){
+      await step(a, 'Match pair', () => { tile('left', id).click(); tile('right', id).click(); });
+      pairs++;
+    }
+  }
+  await goMode(a, 'review');
+  return pairs + ' pairs matched';
+});
+
+/* Word list box menu */
+
+test('Word list', 'The box menu moves a word to any box, down included; nothing else changes', async () => {
+  const a = await setup();
+  await step(a, 'opens the word list', () => a.click('toggleAdd'));
+  const move = async (word, box) => {
+    const r = [...a.d.querySelectorAll('#wordList .word-row')].find(r => r.querySelector('.w').textContent === word);
+    await step(a, 'box menu: "' + word + '" to box ' + box, () => {
+      const s = r.querySelector('.box-select'); s.value = String(box); s.dispatchEvent(new a.w.Event('change'));
+    }, {[k(word)]: {kind: 'move', box}});
+  };
+  await move('scrutinize', 2);
+  await move('abundant', 4);
+  await move('viable', 1);
+});
+
+/* Delete and Undo */
+
+test('Delete', 'Delete in a box view deletes only that box; Undo restores it exactly', async () => {
+  const a = await setup();
+  await step(a, 'creates a second deck', () => a.v("createDeck('Spare', 'de-DE')"));
+  await step(a, 'adds a word to it', () => { a.el('bulkInput').value = 'Haus — house'; a.click('parseBtn'); },
+    {[k('Haus', a.v('currentDeck'))]: {kind: 'added'}});
+  await step(a, 'switches back', () => a.v("switchDeck('default')"));
+  for(const box of [1, 3]){
+    const snap = state(a).filter(c => c.deck === 'default' && c.box === box);
+    await openBox(a, box);
+    const gone = Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'gone'}]));
+    await step(a, 'deletes all words in box ' + box, () => a.click('deleteAllBtn'), gone);
+    const back = Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'added', check: x => {
+      const s = snap.find(y => keyOf(y) === keyOf(x));
+      return (x.box !== s.box || x.due !== s.due || x.seen !== s.seen || x.translation !== s.translation || x.id !== s.id)
+        ? 'came back as ' + show(x) + ', was ' + show(s) : '';
+    }}]));
+    await step(a, 'Undo', () => a.d.querySelector('#undoRow .undo-btn').click(), back);
+  }
+});
+
+test('Delete', 'With no box open, Delete all deletes the whole current deck only; Undo restores it', async () => {
+  const a = await setup();
+  await step(a, 'creates a second deck', () => a.v("createDeck('Spare', 'de-DE')"));
+  const other = a.v('currentDeck');
+  await step(a, 'adds a word to it', () => { a.el('bulkInput').value = 'Haus — house'; a.click('parseBtn'); },
+    {[k('Haus', other)]: {kind: 'added'}});
+  await step(a, 'switches back', () => a.v("switchDeck('default')"));
+  const snap = state(a).filter(c => c.deck === 'default');
+  await step(a, 'opens the word list', () => a.click('toggleAdd'));
+  expect(a.v('boxFilter') === null, 'a box is open');
+  await step(a, 'deletes all words', () => a.click('deleteAllBtn'), Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'gone'}])));
+  await step(a, 'Undo', () => a.d.querySelector('#undoRow .undo-btn').click(),
+    Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'added', check: x => {
+      const s = snap.find(y => keyOf(y) === keyOf(x));
+      return x.box !== s.box || x.due !== s.due || x.seen !== s.seen ? 'came back as ' + show(x) + ', was ' + show(s) : '';
+    }}])));
+});
+
+test('Delete', 'Deleting a box while Learn is open: Learn stops showing the deleted words', async () => {
+  const a = await setup();
+  await goMode(a, 'learn');
+  await setLearnView(a, 'cards');
+  await learnGoTo(a, 'ambiguous');                  // a box 1 word on screen
+  const snap = state(a).filter(c => c.box === 1);
+  await openBox(a, 1);
+  await step(a, 'deletes all words in box 1', () => a.click('deleteAllBtn'), Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'gone'}])));
+  const shown = a.d.querySelector('.learn-word') && a.d.querySelector('.learn-word').textContent;
+  const deleted = snap.map(c => c.word);
+  const counter = a.d.querySelector('.learn-counter') && a.d.querySelector('.learn-counter').textContent;
+  expect(!deleted.includes(shown), 'Learn still shows deleted "' + shown + '" (' + counter + ')' +
+    ' and its "I know it" and "Still learning" buttons still act on it');
+});
+
+test('Delete', 'Delete a word, add it again, then Undo: the word is not in the deck twice', async () => {
+  const a = await setup();
+  await step(a, 'opens the word list', () => a.click('toggleAdd'));
+  const r = [...a.d.querySelectorAll('#wordList .word-row')].find(r => r.querySelector('.w').textContent === 'feasible');
+  await step(a, 'deletes "feasible"', () => r.querySelector('.del').click(), {[k('feasible')]: {kind: 'gone'}});
+  await step(a, 'adds "feasible" again', () => { a.el('bulkInput').value = 'feasible — осуществимый'; a.click('parseBtn'); },
+    {[k('feasible')]: {kind: 'added'}});
+  await step(a, 'Undo', () => a.d.querySelector('#undoRow .undo-btn').click(), {[k('feasible')]: {kind: 'any'}});
+});
+
+/* Decks */
+
+test('Decks', 'Box practice in one deck, then switch deck: only the new deck is reviewed', async () => {
+  const a = await setup();
+  await step(a, 'creates a second deck', () => a.v("createDeck('Deutsch', 'de-DE')"));
+  const de = a.v('currentDeck');
+  await step(a, 'adds three words to it', () => { a.el('bulkInput').value = 'Haus — house\nBaum — tree\nHund — dog'; a.click('parseBtn'); },
+    {[k('Haus', de)]: {kind: 'added'}, [k('Baum', de)]: {kind: 'added'}, [k('Hund', de)]: {kind: 'added'}});
+  await step(a, 'switches to the IELTS deck', () => { a.click('deckSwitch'); a.d.querySelector('.deck-item[data-deck="default"]').click(); });
+  await practiseBox(a, 1);
+  await answer(a, true);
+  await step(a, 'switches to Deutsch mid-practice', () => { a.click('deckSwitch'); a.d.querySelector('.deck-item[data-deck="' + de + '"]').click(); });
+  expect(!a.v('practiceMode'), 'practice carried over to the other deck');
+  for(let n = 0; a.v('!!current'); n++){
+    expect(n < 10, 'review never ended');
+    expect(a.v('current.deck') === de, 'a card from another deck came up');
+    await answer(a, true);
+  }
+  await goMode(a, 'learn');
+  expect(a.v('learnList.every(c => c.deck === ' + JSON.stringify(de) + ')'), 'Learn shows another deck\'s words');
+});
+
+/* Export and import */
+
+async function exportNow(a){
+  let data = null;
+  a.w.downloadJson = d => { data = JSON.parse(JSON.stringify(d)); };
+  await step(a, 'exports a backup', () => a.click('exportBtn'));
+  expect(data && Array.isArray(data.cards), 'no backup was made');
+  return data;
+}
+async function importNow(a, data, label, want){
+  const dt = new a.w.DataTransfer();
+  dt.items.add(new a.w.File([JSON.stringify(data)], 'backup.json', {type: 'application/json'}));
+  await step(a, label, async () => {
+    const inp = a.el('importFile');
+    inp.files = dt.files;
+    inp.dispatchEvent(new a.w.Event('change'));
+    for(let i = 0; i < 50 && !a.el('backupMsg').textContent; i++) await sleep(20);
+    await sleep(20);
+  }, want);
+}
+
+test('Backup', 'Export, keep studying, import the older backup: no box goes down, nothing doubles', async () => {
+  const a = await setup();
+  const data = await exportNow(a);
+  for(let i = 0; i < 6 && a.v('!!current'); i++) await answer(a, true);
+  await importNow(a, data, 'imports the older backup', {});
+});
+
+test('Backup', 'Export, delete everything, import: every word back as it was', async () => {
+  const a = await setup();
+  const data = await exportNow(a);
+  const snap = state(a);
+  await step(a, 'opens the word list', () => a.click('toggleAdd'));
+  await step(a, 'deletes all words', () => a.click('deleteAllBtn'), Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'gone'}])));
+  await importNow(a, data, 'imports the backup', Object.fromEntries(snap.map(c => [keyOf(c), {kind: 'added', check: x => {
+    const s = snap.find(y => keyOf(y) === keyOf(x));
+    return x.box !== s.box || x.due !== s.due || x.seen !== s.seen ? 'came back as ' + show(x) + ', was ' + show(s) : '';
+  }}])));
+});
+
+/* Sync */
+
+// Two devices on one sync code. A holds the deck and turns sync on; B joins.
+// Only X ("ambiguous", new, box 1, due), Y ("feasible", box 3, due) and Z
+// ("thrive", box 4, due) are due; the rest wait in box 2, so practising a box
+// brings up exactly one word.
+const SYNC_PLAN = {ambiguous: [1, false, 0], feasible: [3, true, -1], thrive: [4, true, -1]};
+async function twoDevices(){
+  window.__server = makeServer();
+  const a = await sampleApp({tag: 'A', manual: true});
+  arrange(a, SYNC_PLAN, {rest: [2, true, 2]});
+  await a.settle();
+  await a.w.turnOnSync();
+  const code = a.v('sync.code');
+  expect(code, 'A could not turn sync on');
+  const b = await startApp({tag: 'B', manual: true});
+  const joined = b.w.connectWithCode(code);
+  for(let i = 0; i < 50 && b.el('joinDialog').hidden; i++) await sleep(10);
+  b.click('joinGo');
+  expect(await joined, 'B could not join');
+  b.w.hideLanding();
+  b.v("setMode('review')");
+  await b.settle();
+  const sig = x => state(x).map(c => [keyOf(c), c.box, c.due, c.seen, c.translation].join()).sort().join('\n');
+  expect(sig(a) === sig(b), 'after joining, B does not hold what A holds');
+  return [a, b];
+}
+const sync = (a, want) => step(a, 'syncs', () => a.w.syncNow(), want);
+const boxOf = (a, word) => a.v(`deckCards().find(c => c.word === ${JSON.stringify(word)}).box`);
+
+test('Sync', 'A reviews a word; stale B syncs and takes on the new box', async () => {
+  const [a, b] = await twoDevices();
+  await practiseBox(a, 3);
+  await answer(a, true);                          // feasible 3 → 4
+  await sync(a);
+  await sync(b, {[k('feasible')]: {kind: 'synced', box: 4}});
+});
+
+test('Sync', 'A and stale B each review a different word; both keep both', async () => {
+  const [a, b] = await twoDevices();
+  await practiseBox(a, 3); await answer(a, true);   // feasible 3 → 4
+  await sync(a);
+  await practiseBox(b, 4); await answer(b, true);   // thrive 4 → 5, B hasn't synced
+  await sync(b, {[k('feasible')]: {kind: 'synced', box: 4}});
+  await sync(a, {[k('thrive')]: {kind: 'synced', box: 5}});
+});
+
+test('Sync', 'A: "I know it" (Box 1 → 3). Stale B reviews the same word (Box 1 → 2). It must stay in Box 3', async () => {
+  const [a, b] = await twoDevices();
+  await goMode(a, 'learn');
+  await setLearnView(a, 'cards');
+  await learnGoTo(a, 'ambiguous');
+  await step(a, '"I know it" on new "ambiguous"', () => a.click('learnKnow'), {[k('ambiguous')]: {kind: 'known'}});
+  await sync(a);
+  await practiseBox(b, 1);
+  await answer(b, true);                          // stale: ambiguous 1 → 2
+  await sync(b, {[k('ambiguous')]: {kind: 'synced', box: 3, text: 'Box 3, from A'}});
+  await sync(a, {[k('ambiguous')]: {kind: 'synced', box: 3, text: 'stays in Box 3'}});
+});
+
+test('Sync', 'B has a word on screen; A reviews it; B syncs, then taps Good: no second promotion', async () => {
+  const [a, b] = await twoDevices();
+  await practiseBox(b, 3);                        // feasible on B's screen, due
+  expect(cur(b) === 'feasible', 'B shows ' + cur(b));
+  await practiseBox(a, 3); await answer(a, true); // A: feasible 3 → 4
+  await sync(a);
+  await sync(b, {[k('feasible')]: {kind: 'synced', box: 4}});
+  const c = curCard(b);
+  await step(b, 'Good on "feasible", already reviewed on A (box ' + c.box + ', due ' + when(c.due) + ', tab "' + tab(b) + '")',
+    async () => { await reveal(b); b.click('btnGood'); await b.settle(); }, {[k('feasible')]: {kind: 'same', text: 'no change: it is not due any more'}});
+});
+
+test('Sync', 'B is in Review; A reviews the words waiting in B\'s queue; B syncs and finishes: nothing promoted twice', async () => {
+  const [a, b] = await twoDevices();
+  await goMode(b, 'review');                      // B's queue: ambiguous, feasible, thrive
+  const first = cur(b);
+  await goMode(a, 'review');
+  for(let n = 0; a.v('!!current'); n++){ expect(n < 10, 'review never ended'); await answer(a, true); }
+  await sync(a);
+  await sync(b, {[k('ambiguous')]: {kind: 'synced', box: 2}, [k('feasible')]: {kind: 'synced', box: 4}, [k('thrive')]: {kind: 'synced', box: 5}});
+  // Whatever B still shows or has queued was reviewed on A and is not due.
+  for(let n = 0; b.v('!!current'); n++){ expect(n < 10, 'review never ended'); await answer(b, true); }
+  return 'B had "' + first + '" on screen';
+});
+
+test('Sync', 'A reviews a word up; stale B edits its translation; the box must survive', async () => {
+  const [a, b] = await twoDevices();
+  await practiseBox(a, 3); await answer(a, true); // feasible 3 → 4
+  await sync(a);
+  await step(b, 'opens the word list', () => b.click('toggleAdd'));
+  await step(b, 'pastes "feasible" with a new translation', () => { b.el('bulkInput').value = 'feasible — выполнимый'; b.click('parseBtn'); },
+    {[k('feasible')]: {kind: 'any'}});
+  await sync(b, {[k('feasible')]: {kind: 'synced', box: 4, translation: 'выполнимый', text: 'Box 4 from A, with the new translation'}});
+  await sync(a, {[k('feasible')]: {kind: 'synced', box: 4, translation: 'выполнимый', text: 'Box 4, with the new translation'}});
+});
+
+test('Sync', 'B reviews a word up; stale A then misses it: Box 1 wins', async () => {
+  const [a, b] = await twoDevices();
+  await practiseBox(b, 3); await answer(b, true); // feasible 3 → 4
+  await sync(b);
+  await practiseBox(a, 3); await answer(a, false); // stale A: feasible 3 → 1
+  await sync(a, {[k('feasible')]: {kind: 'synced', box: 1}});
+  await sync(b, {[k('feasible')]: {kind: 'synced', box: 1}});
+});
+
+test('Sync', 'A deletes a word; stale B syncs: it stays deleted', async () => {
+  const [a, b] = await twoDevices();
+  await step(a, 'opens the word list', () => a.click('toggleAdd'));
+  const r = [...a.d.querySelectorAll('#wordList .word-row')].find(r => r.querySelector('.w').textContent === 'feasible');
+  await step(a, 'deletes "feasible"', () => r.querySelector('.del').click(), {[k('feasible')]: {kind: 'gone'}});
+  await sync(a);
+  await practiseBox(b, 4); await answer(b, true);
+  await sync(b, {[k('feasible')]: {kind: 'gone'}});
+  await sync(a, {[k('thrive')]: {kind: 'synced', box: 5}});
+});
+
+/* ---------- Page ---------- */
+
+function row(ok, name, detail){
+  const li = document.createElement('li');
+  const b = document.createElement('span');
+  b.className = 'badge ' + (ok ? 'pass' : 'fail');
+  b.textContent = ok ? 'PASS' : 'FAIL';
+  const n = document.createElement('span');
+  n.className = 'name';
+  n.textContent = name;
+  li.append(b, n);
+  if(detail){
+    const d = document.createElement('span');
+    d.className = 'detail';
+    d.textContent = detail;
+    li.append(d);
+  }
+  document.getElementById('tests').append(li);
+}
+
+async function run(){
+  const btn = document.getElementById('run'), summary = document.getElementById('summary');
+  btn.disabled = true;
+  document.getElementById('tests').textContent = '';
+  summary.className = ''; summary.textContent = 'Running…';
+  const results = {tests: [], passed: 0, failed: 0};
+  window.__results = null;
+  try{
+    app = app || await loadApp();
+    for(const [group, name, fn] of TESTS){
+      let ok = true, detail = '';
+      try{
+        detail = await fn() || '';
+      }catch(e){ ok = false; detail = e instanceof Fail ? e.message : 'Error: ' + e.message + '\n' + (e.stack || ''); }
+      document.querySelectorAll('iframe').forEach(f => f.remove());
+      window.__server = null;
+      row(ok, group + ': ' + name, detail);
+      results.tests.push({group, name, ok, detail});
+      ok ? results.passed++ : results.failed++;
+    }
+    summary.className = results.failed ? 'fail' : 'pass';
+    summary.textContent = results.failed ? results.failed + ' of ' + TESTS.length + ' failed' : 'All ' + TESTS.length + ' passed';
+  }catch(e){
+    summary.className = 'fail';
+    summary.textContent = 'Could not run: ' + e.message;
+    if(location.protocol === 'file:') summary.textContent += ' (open this page over http(s), not as a file)';
+    results.error = e.message;
+  }
+  window.__results = results;
+  btn.disabled = false;
+}
+
+document.getElementById('run').addEventListener('click', run);
+</script>
+</body>
+</html>
